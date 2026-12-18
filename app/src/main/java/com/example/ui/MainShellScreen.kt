@@ -121,6 +121,9 @@ fun MainShellScreen(
     val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val isAiThinking by viewModel.isAiThinking.collectAsStateWithLifecycle()
+    val isScanningReceipt by viewModel.isScanningReceipt.collectAsStateWithLifecycle()
+    val lastReceiptScan by viewModel.lastReceiptScan.collectAsStateWithLifecycle()
+    val priceAlertsEnabled by viewModel.priceAlertsEnabled.collectAsStateWithLifecycle()
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
 
     val cartItems = (itemsState as? UiState.Success)?.data.orEmpty()
@@ -205,7 +208,7 @@ fun MainShellScreen(
                                         border = BorderStroke(1.dp, neo.neonGreen.copy(alpha = 0.5f))
                                     ) {
                                         Text(
-                                            text = "4 TIENDAS",
+                                            text = "7 TIENDAS",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = neo.neonGreen,
                                             fontWeight = FontWeight.Bold,
@@ -340,10 +343,18 @@ fun MainShellScreen(
                                         itemsState = itemsState,
                                         summary = summary,
                                         ttsState = ttsState,
+                                        isScanningReceipt = isScanningReceipt,
+                                        lastReceiptScan = lastReceiptScan,
                                         onSelectCart = viewModel::selectCart,
                                         onCreateCart = viewModel::createCart,
+                                        onJoinCartByCode = viewModel::joinCartByInviteCode,
                                         onUpdateCartSettings = viewModel::updateCartBudgetAndName,
                                         onAddProduct = viewModel::addCatalogProduct,
+                                        onBarcodeScannedAdd = viewModel::addScannedBarcode,
+                                        onAnalyzeReceiptBitmap = viewModel::analyzeReceiptBitmap,
+                                        onAddAllReceiptProducts = viewModel::addAllScannedProducts,
+                                        onClearReceiptResult = viewModel::clearReceiptScan,
+                                        onBuildAisleExportText = viewModel::buildAisleExportText,
                                         onUpdateQuantity = viewModel::updateItemQuantity,
                                         onToggleChecked = viewModel::toggleItemChecked,
                                         onSwapAlternative = viewModel::swapToCheaperAlternative,
@@ -361,6 +372,8 @@ fun MainShellScreen(
                                         alerts = smartAlerts,
                                         summary = summary,
                                         ttsState = ttsState,
+                                        priceAlertsEnabled = priceAlertsEnabled,
+                                        onTogglePriceAlerts = viewModel::setPriceAlertsEnabled,
                                         onSwapAlternative = viewModel::swapToCheaperAlternative,
                                         onAddBugProduct = viewModel::addCatalogProduct,
                                         onSpeakDeals = { text -> viewModel.speakText("deals_radar", text) }

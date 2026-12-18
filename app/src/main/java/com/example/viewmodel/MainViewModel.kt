@@ -1,16 +1,20 @@
 package com.example.viewmodel
 
+import android.graphics.Bitmap
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.GeminiShoppingAssistant
 import com.example.ai.GeminiTtsPlayer
 import com.example.data.CartRepository
+import com.example.data.CatalogData
 import com.example.data.ComparisonEngine
 import com.example.model.AiChatMessage
 import com.example.model.CartComparisonSummary
 import com.example.model.CartItemDoc
 import com.example.model.CatalogProduct
+import com.example.model.DealType
+import com.example.model.ReceiptScanResult
 import com.example.model.ShoppingCartDoc
 import com.example.model.SmartDealAlert
 import com.example.model.StoreStrategy
@@ -48,7 +52,7 @@ class MainViewModel(
 
     private val _selectedCartId = MutableStateFlow<String?>(null)
 
-    private val _feedbackMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _feedbackMessages = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val feedbackMessages: SharedFlow<String> = _feedbackMessages.asSharedFlow()
 
     val ttsState: StateFlow<TtsPlaybackState> = ttsPlayer.playbackState
@@ -92,7 +96,14 @@ class MainViewModel(
                     flowOf<UiState<List<CartItemDoc>>>(UiState.Success(emptyList()))
                 } else {
                     repository.observeCartItems(currentUserId, cart.id)
-                        .map<List<CartItemDoc>, UiState<List<CartItemDoc>>> { UiState.Success(it) }
+                        .map<List<CartItemDoc>, UiState<List<CartItemDoc>>> { items ->
+                            if (items.any { it.memberUids != cart.memberUids }) {
+                                viewModelScope.launch {
+                                    repository.syncMemberUidsToItems(cart, items)
+                                }
+                            }
+                            UiState.Success(items)
+                        }
                         .catch { error ->
                             val firestoreError = generateSequence(error) { it.cause }
                                 .filterIsInstance<FirebaseFirestoreException>()
@@ -137,7 +148,7 @@ class MainViewModel(
             AiChatMessage(
                 id = "welcome_neobot",
                 isUser = false,
-                text = "¡Hola! Soy NeoBot, tu copiloto IA de ahorro. Puedo comparar Alsuper, Walmart, Chedraui y Soriana, buscar productos económicos para tu carrito, ordenar tu lista por pasillos o detectar bugs de precio. ¿Qué buscamos hoy?"
+                text = "¡Hola! Soy NeoBot, tu copiloto IA de ahorro en 7 supermercados (Alsuper, Walmart, Chedraui, Soriana, HEB, Costco y Bodega Aurrera). Puedo buscar productos económicos, ordenar tu lista por pasillos o detectar bugs de precio. ¿Qué buscamos hoy?"
             )
         )
     )
@@ -145,6 +156,15 @@ class MainViewModel(
 
     private val _isAiThinking = MutableStateFlow(false)
     val isAiThinking: StateFlow<Boolean> = _isAiThinking.asStateFlow()
+
+    private val _isScanningReceipt = MutableStateFlow(false)
+    val isScanningReceipt: StateFlow<Boolean> = _isScanningReceipt.asStateFlow()
+
+    private val _lastReceiptScan = MutableStateFlow<ReceiptScanResult?>(null)
+    val lastReceiptScan: StateFlow<ReceiptScanResult?> = _lastReceiptScan.asStateFlow()
+
+    private val _priceAlertsEnabled = MutableStateFlow(false)
+    val priceAlertsEnabled: StateFlow<Boolean> = _priceAlertsEnabled.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -168,10 +188,23 @@ class MainViewModel(
             val result = repository.createCart(currentUserId, name, budgetLimit)
             result.onSuccess { newId ->
                 _selectedCartId.value = newId
-                _feedbackMessages.tryEmit("Carrito '$name' creado.")
+                _feedbackMessages.tryEmit("Carrito '$name' creado y listo para compartir.")
             }.onFailure { err ->
                 _feedbackMessages.tryEmit(err.localizedMessage ?: "No se pudo crear el carrito.")
             }
+        }
+    }
+
+    fun joinCartByInviteCode(code: String) {
+        viewModelScope.launch {
+            repository.joinCartByInviteCode(currentUserId, code)
+                .onSuccess { joinedCartId ->
+                    _selectedCartId.value = joinedCartId
+                    _feedbackMessages.tryEmit("Te uniste al carrito familiar.")
+                }
+                .onFailure { err ->
+                    _feedbackMessages.tryEmit(err.localizedMessage ?: "No se pudo unir con ese código.")
+                }
         }
     }
 
@@ -191,10 +224,64 @@ class MainViewModel(
         }
         val currentItems = (itemsState.value as? UiState.Success)?.data.orEmpty()
         viewModelScope.launch {
-            repository.addProductToCart(currentUserId, cart.id, product, currentItems)
+            repository.addProductToCart(currentUserId, cart, product, currentItems)
                 .onSuccess { _feedbackMessages.tryEmit("Agregado: ${product.name}") }
                 .onFailure { err -> _feedbackMessages.tryEmit(err.localizedMessage ?: "No se pudo agregar.") }
         }
+    }
+
+    fun addScannedBarcode(rawBarcode: String): CatalogProduct {
+        val matched = CatalogData.findByBarcode(rawBarcode)
+            ?: CatalogData.buildScannedFallbackProduct(rawBarcode)
+        addCatalogProduct(matched)
+        return matched
+    }
+
+    fun analyzeReceiptBitmap(bitmap: Bitmap) {
+        if (_isScanningReceipt.value) return
+        _isScanningReceipt.value = true
+        _lastReceiptScan.value = null
+        viewModelScope.launch {
+            try {
+                val result = assistant.analyzeReceiptImage(bitmap)
+                _lastReceiptScan.value = result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Receipt scan failed", e)
+                _feedbackMessages.tryEmit("No se pudo analizar el ticket: ${e.localizedMessage ?: "intenta otra foto."}")
+            } finally {
+                _isScanningReceipt.value = false
+            }
+        }
+    }
+
+    fun clearReceiptScan() {
+        _lastReceiptScan.value = null
+    }
+
+    fun addAllScannedProducts(products: List<CatalogProduct>) {
+        val cart = activeCart.value ?: return
+        val currentItems = (itemsState.value as? UiState.Success)?.data.orEmpty().toMutableList()
+        viewModelScope.launch {
+            var added = 0
+            products.forEach { prod ->
+                val res = repository.addProductToCart(currentUserId, cart, prod, currentItems)
+                if (res.isSuccess) added++
+            }
+            _lastReceiptScan.value = null
+            _feedbackMessages.tryEmit("$added productos del ticket agregados al carrito.")
+        }
+    }
+
+    fun setPriceAlertsEnabled(enabled: Boolean) {
+        _priceAlertsEnabled.value = enabled
+    }
+
+    fun buildAisleExportText(): String {
+        val cartName = activeCart.value?.name ?: "Despensa NeoCart"
+        val items = (itemsState.value as? UiState.Success)?.data.orEmpty()
+        return ComparisonEngine.formatAisleExportText(cartName, items, comparisonSummary.value)
     }
 
     fun updateItemQuantity(item: CartItemDoc, delta: Long) {
@@ -291,15 +378,15 @@ class MainViewModel(
         val summary = comparisonSummary.value
         val items = (itemsState.value as? UiState.Success)?.data.orEmpty()
         if (items.isEmpty() || summary.bestStore == null) {
-            speakText("cart_verdict", "Tu carrito está vacío por ahora. Agrega productos para comparar precios entre Alsuper, Walmart, Chedraui y Soriana.")
+            speakText("cart_verdict", "Tu carrito está vacío por ahora. Agrega productos para comparar precios entre Alsuper, Walmart, Chedraui, Soriana, HEB, Costco y Bodega Aurrera.")
             return
         }
         val alerts = smartAlerts.value
-        val bugAlert = alerts.firstOrNull { it.type == com.example.model.DealType.PRICE_BUG }
-        val altAlert = alerts.firstOrNull { it.type == com.example.model.DealType.CHEAPER_ALT }
+        val bugAlert = alerts.firstOrNull { it.type == DealType.PRICE_BUG }
+        val altAlert = alerts.firstOrNull { it.type == DealType.CHEAPER_ALT }
 
         val script = buildString {
-            append("Resumen NeoCart para tu carrito de ${items.size} productos. ")
+            append("Resumen NeoCart para tu carrito de ${items.size} productos en 7 supermercados. ")
             append("La mejor opción de compra es ${summary.bestStore.displayName} con un total de ${ComparisonEngine.formatMxn(summary.bestTotal)}. ")
             if (summary.maxSavings > 1.0 && summary.worstStore != null) {
                 append("Con esto ahorras ${ComparisonEngine.formatMxn(summary.maxSavings)} frente a ${summary.worstStore.displayName}. ")

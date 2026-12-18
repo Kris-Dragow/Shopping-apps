@@ -10,12 +10,12 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
-    }
-
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 16 && code.matches('^[A-Z0-9]+$');
     }
 
     function incoming() {
@@ -26,12 +26,19 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isValidCart(data, userId) {
-      return data.userId is string &&
-             data.userId.size() >= 1 &&
-             data.userId.size() <= 128 &&
-             data.userId == userId &&
-             data.userId == request.auth.uid &&
+    function isValidMemberList(members, ownerId) {
+      return members is list &&
+             members.size() >= 1 &&
+             members.size() <= 12 &&
+             ownerId in members;
+    }
+
+    function isValidCart(data) {
+      return data.ownerId is string &&
+             data.ownerId.size() >= 1 &&
+             data.ownerId.size() <= 128 &&
+             isValidMemberList(data.memberUids, data.ownerId) &&
+             isValidInviteCode(data.inviteCode) &&
              data.name is string &&
              data.name.size() >= 1 &&
              data.name.size() <= 60 &&
@@ -39,21 +46,23 @@ service cloud.firestore {
              data.budgetLimit >= 0 &&
              data.budgetLimit <= 1000000 &&
              data.preferredStore is string &&
-             data.preferredStore.size() >= 4 &&
+             data.preferredStore.size() >= 3 &&
              data.preferredStore.size() <= 10 &&
-             data.preferredStore in ['AUTO', 'ALSUPER', 'WALMART', 'CHEDRAUI', 'SORIANA'] &&
+             data.preferredStore in [
+               'AUTO', 'ALSUPER', 'WALMART', 'CHEDRAUI',
+               'SORIANA', 'HEB', 'COSTCO', 'AURRERA'
+             ] &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
              data.updatedAt is timestamp &&
              data.updatedAt <= request.time;
     }
 
-    function isValidCartItem(data, userId, cartId) {
-      return data.userId is string &&
-             data.userId.size() >= 1 &&
-             data.userId.size() <= 128 &&
-             data.userId == userId &&
-             data.userId == request.auth.uid &&
+    function isValidCartItem(data, cartId) {
+      return data.ownerId is string &&
+             data.ownerId.size() >= 1 &&
+             data.ownerId.size() <= 128 &&
+             isValidMemberList(data.memberUids, data.ownerId) &&
              data.cartId is string &&
              data.cartId.size() >= 1 &&
              data.cartId.size() <= 128 &&
@@ -61,6 +70,8 @@ service cloud.firestore {
              data.productId is string &&
              data.productId.size() >= 1 &&
              data.productId.size() <= 128 &&
+             data.barcode is string &&
+             data.barcode.size() <= 32 &&
              data.name is string &&
              data.name.size() >= 1 &&
              data.name.size() <= 100 &&
@@ -76,99 +87,160 @@ service cloud.firestore {
              data.quantity >= 1 &&
              data.quantity <= 99 &&
              data.checked is bool &&
-             data.priceAlsuper is number &&
-             data.priceAlsuper >= 0 &&
-             data.priceAlsuper <= 100000 &&
-             data.priceWalmart is number &&
-             data.priceWalmart >= 0 &&
-             data.priceWalmart <= 100000 &&
-             data.priceChedraui is number &&
-             data.priceChedraui >= 0 &&
-             data.priceChedraui <= 100000 &&
-             data.priceSoriana is number &&
-             data.priceSoriana >= 0 &&
-             data.priceSoriana <= 100000 &&
-             data.promoNote is string &&
-             data.promoNote.size() <= 160 &&
-             data.cheaperAltName is string &&
-             data.cheaperAltName.size() <= 100 &&
-             data.cheaperAltPrice is number &&
-             data.cheaperAltPrice >= 0 &&
-             data.cheaperAltPrice <= 100000 &&
-             data.cheaperAltStore is string &&
-             data.cheaperAltStore.size() <= 20 &&
-             data.createdAt is timestamp &&
-             data.createdAt <= request.time &&
-             data.updatedAt is timestamp &&
-             data.updatedAt <= request.time;
+             data.priceAlsuper is number && data.priceAlsuper >= 0 && data.priceAlsuper <= 100000 &&
+             data.priceWalmart is number && data.priceWalmart >= 0 && data.priceWalmart <= 100000 &&
+             data.priceChedraui is number && data.priceChedraui >= 0 && data.priceChedraui <= 100000 &&
+             data.priceSoriana is number && data.priceSoriana >= 0 && data.priceSoriana <= 100000 &&
+             data.priceHeb is number && data.priceHeb >= 0 && data.priceHeb <= 100000 &&
+             data.priceCostco is number && data.priceCostco >= 0 && data.priceCostco <= 100000 &&
+             data.priceAurrera is number && data.priceAurrera >= 0 && data.priceAurrera <= 100000 &&
+             data.promoNote is string && data.promoNote.size() <= 160 &&
+             data.cheaperAltName is string && data.cheaperAltName.size() <= 100 &&
+             data.cheaperAltPrice is number && data.cheaperAltPrice >= 0 && data.cheaperAltPrice <= 100000 &&
+             data.cheaperAltStore is string && data.cheaperAltStore.size() <= 20 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
-    match /users/{userId}/carts/{cartId} {
-      allow list: if isOwner(userId);
-      allow get, delete: if isOwner(userId) && isValidId(cartId);
+    match /cart_invites/{inviteCode} {
+      allow list: if false;
+      allow get: if isSignedIn() && isValidInviteCode(inviteCode);
 
-      allow create: if isOwner(userId) &&
+      allow create: if isSignedIn() &&
+                       isValidInviteCode(inviteCode) &&
+                       incoming().keys().hasAll(['cartId', 'ownerId', 'cartName', 'createdAt']) &&
+                       incoming().keys().hasOnly(['cartId', 'ownerId', 'cartName', 'createdAt']) &&
+                       incoming().ownerId == request.auth.uid &&
+                       isValidId(incoming().cartId) &&
+                       incoming().cartName is string &&
+                       incoming().cartName.size() >= 1 &&
+                       incoming().cartName.size() <= 60 &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       (
+                         (exists(/databases/$(database)/documents/carts/$(incoming().cartId)) &&
+                          get(/databases/$(database)/documents/carts/$(incoming().cartId)).data.ownerId == request.auth.uid) ||
+                         (existsAfter(/databases/$(database)/documents/carts/$(incoming().cartId)) &&
+                          getAfter(/databases/$(database)/documents/carts/$(incoming().cartId)).data.ownerId == request.auth.uid)
+                       );
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidInviteCode(inviteCode) && existing().ownerId == request.auth.uid;
+    }
+
+    match /carts/{cartId} {
+      // Zero get()/exists() in list rules: rely on denormalized memberUids array
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+      allow get: if isSignedIn() && isValidId(cartId) && request.auth.uid in existing().memberUids;
+      allow delete: if isSignedIn() && isValidId(cartId) && existing().ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
                        isValidId(cartId) &&
                        incoming().keys().hasAll([
-                         'userId', 'name', 'budgetLimit', 'preferredStore',
-                         'createdAt', 'updatedAt'
+                         'ownerId', 'memberUids', 'inviteCode', 'name',
+                         'budgetLimit', 'preferredStore', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'userId', 'name', 'budgetLimit', 'preferredStore',
-                         'createdAt', 'updatedAt'
+                         'ownerId', 'memberUids', 'inviteCode', 'name',
+                         'budgetLimit', 'preferredStore', 'createdAt', 'updatedAt'
                        ]) &&
-                       isValidCart(incoming(), userId);
+                       isValidCart(incoming()) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().memberUids.size() == 1 &&
+                       request.auth.uid in incoming().memberUids;
 
-      allow update: if isOwner(userId) &&
+      allow update: if isSignedIn() &&
                        isValidId(cartId) &&
-                       isValidCart(incoming(), userId) &&
-                       incoming().userId == existing().userId &&
+                       isValidCart(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().inviteCode == existing().inviteCode &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'name', 'budgetLimit', 'preferredStore', 'updatedAt'
-                       ]);
+                       (
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           incoming().memberUids == existing().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'name', 'budgetLimit', 'preferredStore', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           !(request.auth.uid in existing().memberUids) &&
+                           exists(/databases/$(database)/documents/cart_invites/$(existing().inviteCode)) &&
+                           get(/databases/$(database)/documents/cart_invites/$(existing().inviteCode)).data.cartId == cartId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1
+                         )
+                       );
 
       match /items/{itemId} {
-        allow list: if isOwner(userId);
-        allow get, delete: if isOwner(userId) && isValidId(cartId) && isValidId(itemId);
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(cartId) && isValidId(itemId) && request.auth.uid in existing().memberUids;
+        allow delete: if isSignedIn() && isValidId(cartId) && isValidId(itemId) &&
+                         (request.auth.uid in existing().memberUids || existing().ownerId == request.auth.uid);
 
-        allow create: if isOwner(userId) &&
+        allow create: if isSignedIn() &&
                          isValidId(cartId) &&
                          isValidId(itemId) &&
                          incoming().keys().hasAll([
-                           'userId', 'cartId', 'productId', 'name', 'brand', 'category', 'unit',
-                           'quantity', 'checked', 'priceAlsuper', 'priceWalmart',
-                           'priceChedraui', 'priceSoriana', 'promoNote', 'cheaperAltName',
-                           'cheaperAltPrice', 'cheaperAltStore', 'createdAt', 'updatedAt'
+                           'ownerId', 'memberUids', 'cartId', 'productId', 'barcode',
+                           'name', 'brand', 'category', 'unit', 'quantity', 'checked',
+                           'priceAlsuper', 'priceWalmart', 'priceChedraui', 'priceSoriana',
+                           'priceHeb', 'priceCostco', 'priceAurrera', 'promoNote',
+                           'cheaperAltName', 'cheaperAltPrice', 'cheaperAltStore',
+                           'createdAt', 'updatedAt'
                          ]) &&
                          incoming().keys().hasOnly([
-                           'userId', 'cartId', 'productId', 'name', 'brand', 'category', 'unit',
-                           'quantity', 'checked', 'priceAlsuper', 'priceWalmart',
-                           'priceChedraui', 'priceSoriana', 'promoNote', 'cheaperAltName',
-                           'cheaperAltPrice', 'cheaperAltStore', 'createdAt', 'updatedAt'
+                           'ownerId', 'memberUids', 'cartId', 'productId', 'barcode',
+                           'name', 'brand', 'category', 'unit', 'quantity', 'checked',
+                           'priceAlsuper', 'priceWalmart', 'priceChedraui', 'priceSoriana',
+                           'priceHeb', 'priceCostco', 'priceAurrera', 'promoNote',
+                           'cheaperAltName', 'cheaperAltPrice', 'cheaperAltStore',
+                           'createdAt', 'updatedAt'
                          ]) &&
-                         isValidCartItem(incoming(), userId, cartId) &&
+                         isValidCartItem(incoming(), cartId) &&
+                         request.auth.uid in incoming().memberUids &&
                          (
-                           exists(/databases/$(database)/documents/users/$(userId)/carts/$(cartId)) ||
-                           existsAfter(/databases/$(database)/documents/users/$(userId)/carts/$(cartId))
+                           (exists(/databases/$(database)/documents/carts/$(cartId)) &&
+                            request.auth.uid in get(/databases/$(database)/documents/carts/$(cartId)).data.memberUids &&
+                            incoming().ownerId == get(/databases/$(database)/documents/carts/$(cartId)).data.ownerId &&
+                            incoming().memberUids == get(/databases/$(database)/documents/carts/$(cartId)).data.memberUids) ||
+                           (existsAfter(/databases/$(database)/documents/carts/$(cartId)) &&
+                            request.auth.uid in getAfter(/databases/$(database)/documents/carts/$(cartId)).data.memberUids &&
+                            incoming().ownerId == getAfter(/databases/$(database)/documents/carts/$(cartId)).data.ownerId &&
+                            incoming().memberUids == getAfter(/databases/$(database)/documents/carts/$(cartId)).data.memberUids)
                          );
 
-        allow update: if isOwner(userId) &&
+        allow update: if isSignedIn() &&
                          isValidId(cartId) &&
                          isValidId(itemId) &&
-                         isValidCartItem(incoming(), userId, cartId) &&
-                         incoming().userId == existing().userId &&
+                         isValidCartItem(incoming(), cartId) &&
+                         incoming().ownerId == existing().ownerId &&
                          incoming().cartId == existing().cartId &&
                          incoming().createdAt == existing().createdAt &&
                          (
-                           incoming().diff(existing()).affectedKeys().hasOnly(['checked', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'productId', 'name', 'brand', 'category', 'unit', 'quantity',
-                             'checked', 'priceAlsuper', 'priceWalmart', 'priceChedraui',
-                             'priceSoriana', 'promoNote', 'cheaperAltName', 'cheaperAltPrice',
-                             'cheaperAltStore', 'updatedAt'
-                           ])
+                           (
+                             request.auth.uid in existing().memberUids &&
+                             incoming().memberUids == existing().memberUids &&
+                             (
+                               incoming().diff(existing()).affectedKeys().hasOnly(['checked', 'updatedAt']) ||
+                               incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt']) ||
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'productId', 'barcode', 'name', 'brand', 'category', 'unit',
+                                 'quantity', 'checked', 'priceAlsuper', 'priceWalmart',
+                                 'priceChedraui', 'priceSoriana', 'priceHeb', 'priceCostco',
+                                 'priceAurrera', 'promoNote', 'cheaperAltName', 'cheaperAltPrice',
+                                 'cheaperAltStore', 'updatedAt'
+                               ])
+                             )
+                           ) ||
+                           (
+                             exists(/databases/$(database)/documents/carts/$(cartId)) &&
+                             request.auth.uid in get(/databases/$(database)/documents/carts/$(cartId)).data.memberUids &&
+                             incoming().memberUids == get(/databases/$(database)/documents/carts/$(cartId)).data.memberUids &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+                           )
                          );
       }
     }

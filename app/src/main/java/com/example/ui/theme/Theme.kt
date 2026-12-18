@@ -28,15 +28,15 @@ data class NeoColors(
 
 val LocalNeoColors = staticCompositionLocalOf {
     NeoColors(
-        isDark = true,
-        neonBlue = NeonBlue,
-        neonGreen = NeonGreen,
-        neonRed = NeonRed,
-        hudPanel = ObsidianPanel,
-        hudCard = ObsidianCard,
-        hudBorder = SlateBorderDark,
-        hudMutedText = NeutralGrey300,
-        gridLine = Color(0x1400D2FF)
+        isDark = false,
+        neonBlue = ElectricBlue,
+        neonGreen = EmeraldGreen,
+        neonRed = CrimsonRed,
+        hudPanel = CyberWhite,
+        hudCard = CyberFrostSurface,
+        hudBorder = SlateBorderLight,
+        hudMutedText = NeutralGrey500,
+        gridLine = Color(0x120070F3)
     )
 }
 

@@ -3,7 +3,10 @@ package com.example.model
 import androidx.annotation.Keep
 import androidx.compose.ui.graphics.Color
 import com.example.ui.theme.AlsuperRed
+import com.example.ui.theme.AurreraGreen
 import com.example.ui.theme.ChedrauiRedBlue
+import com.example.ui.theme.CostcoBlue
+import com.example.ui.theme.HebRed
 import com.example.ui.theme.SorianaGreen
 import com.example.ui.theme.WalmartBlue
 import com.google.firebase.Timestamp
@@ -45,12 +48,36 @@ enum class StoreBrand(
         shortCode = "SOR",
         accentColor = SorianaGreen,
         weeklyTip = "Martes y Miércoles del Campo + puntos Dobles con Tarjeta Recompensas en días de quincena."
+    ),
+    HEB(
+        key = "HEB",
+        displayName = "HEB",
+        shortCode = "HEB",
+        accentColor = HebRed,
+        weeklyTip = "Combo Loco semanal en HEB y cupones digitales Mi HEB con productos de regalo."
+    ),
+    COSTCO(
+        key = "COSTCO",
+        displayName = "Costco",
+        shortCode = "CST",
+        accentColor = CostcoBlue,
+        weeklyTip = "Etiquetas terminadas en .97 o asterisco (*) indican liquidación final sin resurtido."
+    ),
+    AURRERA(
+        key = "AURRERA",
+        displayName = "Bodega Aurrera",
+        shortCode = "AUR",
+        accentColor = AurreraGreen,
+        weeklyTip = "Morralla de $5, $10 y $20 + liquidaciones de bodega en abarrotes y limpieza."
     );
 
     companion object {
         fun fromKey(raw: String): StoreBrand =
-            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) || it.displayName.equals(raw, ignoreCase = true) }
-                ?: WALMART
+            entries.firstOrNull {
+                it.key.equals(raw, ignoreCase = true) ||
+                    it.displayName.equals(raw, ignoreCase = true) ||
+                    it.shortCode.equals(raw, ignoreCase = true)
+            } ?: WALMART
     }
 }
 
@@ -59,7 +86,10 @@ enum class StoreStrategy(val key: String, val label: String) {
     ALSUPER("ALSUPER", "Alsuper"),
     WALMART("WALMART", "Walmart"),
     CHEDRAUI("CHEDRAUI", "Chedraui"),
-    SORIANA("SORIANA", "Soriana");
+    SORIANA("SORIANA", "Soriana"),
+    HEB("HEB", "HEB"),
+    COSTCO("COSTCO", "Costco"),
+    AURRERA("AURRERA", "Bodega Aurrera");
 
     companion object {
         fun fromKey(raw: String): StoreStrategy =
@@ -71,7 +101,9 @@ enum class StoreStrategy(val key: String, val label: String) {
 @IgnoreExtraProperties
 data class ShoppingCartDoc(
     @DocumentId val id: String = "",
-    val userId: String = "",
+    val ownerId: String = "",
+    val memberUids: List<String> = emptyList(),
+    val inviteCode: String = "",
     val name: String = "Despensa Semanal",
     val budgetLimit: Double = 1500.0,
     val preferredStore: String = StoreStrategy.AUTO.key,
@@ -81,11 +113,23 @@ data class ShoppingCartDoc(
 
 @Keep
 @IgnoreExtraProperties
+data class CartInviteDoc(
+    @DocumentId val inviteCode: String = "",
+    val cartId: String = "",
+    val ownerId: String = "",
+    val cartName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class CartItemDoc(
     @DocumentId val id: String = "",
-    val userId: String = "",
+    val ownerId: String = "",
+    val memberUids: List<String> = emptyList(),
     val cartId: String = "",
     val productId: String = "",
+    val barcode: String = "",
     val name: String = "",
     val brand: String = "",
     val category: String = "Abarrotes",
@@ -96,6 +140,9 @@ data class CartItemDoc(
     val priceWalmart: Double = 0.0,
     val priceChedraui: Double = 0.0,
     val priceSoriana: Double = 0.0,
+    val priceHeb: Double = 0.0,
+    val priceCostco: Double = 0.0,
+    val priceAurrera: Double = 0.0,
     val promoNote: String = "",
     val cheaperAltName: String = "",
     val cheaperAltPrice: Double = 0.0,
@@ -108,6 +155,9 @@ data class CartItemDoc(
         StoreBrand.WALMART -> priceWalmart
         StoreBrand.CHEDRAUI -> priceChedraui
         StoreBrand.SORIANA -> priceSoriana
+        StoreBrand.HEB -> priceHeb
+        StoreBrand.COSTCO -> priceCostco
+        StoreBrand.AURRERA -> priceAurrera
     }
 
     fun cheapestStore(): StoreBrand =
@@ -136,11 +186,46 @@ data class CatalogProduct(
     val priceWalmart: Double,
     val priceChedraui: Double,
     val priceSoriana: Double,
+    val priceHeb: Double,
+    val priceCostco: Double,
+    val priceAurrera: Double,
+    val barcode: String = "",
     val promoNote: String = "",
     val cheaperAltName: String = "",
     val cheaperAltPrice: Double = 0.0,
     val cheaperAltStore: String = "",
     val isPriceBug: Boolean = false
+) {
+    fun priceFor(store: StoreBrand): Double = when (store) {
+        StoreBrand.ALSUPER -> priceAlsuper
+        StoreBrand.WALMART -> priceWalmart
+        StoreBrand.CHEDRAUI -> priceChedraui
+        StoreBrand.SORIANA -> priceSoriana
+        StoreBrand.HEB -> priceHeb
+        StoreBrand.COSTCO -> priceCostco
+        StoreBrand.AURRERA -> priceAurrera
+    }
+
+    fun minPricePair(): Pair<StoreBrand, Double> =
+        StoreBrand.entries.map { it to priceFor(it) }.minBy { it.second }
+
+    fun maxPrice(): Double =
+        StoreBrand.entries.maxOf { priceFor(it) }
+}
+
+data class ProductHistorySeries(
+    val itemName: String,
+    val labels: List<String>,
+    val seriesByStore: Map<StoreBrand, List<Double>>,
+    val lowestHistoricalPrice: Double,
+    val lowestHistoricalStore: StoreBrand
+)
+
+data class ReceiptScanResult(
+    val storeDetected: String,
+    val products: List<CatalogProduct>,
+    val totalTicketAmount: Double,
+    val summaryNote: String
 )
 
 data class StoreTotalResult(

@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.security.SecureRandom
 import kotlin.math.max
 
 class CartRepository(
@@ -34,6 +35,15 @@ class CartRepository(
         )
     )
 
+    private val inviteRandom = SecureRandom()
+    private val inviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+    private fun generateInviteCode(): String = buildString(8) {
+        repeat(8) {
+            append(inviteAlphabet[inviteRandom.nextInt(inviteAlphabet.length)])
+        }
+    }
+
     private fun requireUserId(): String {
         return auth.currentUser?.uid
             ?: throw IllegalStateException("Debes iniciar sesión con Google para acceder a tus carritos.")
@@ -42,9 +52,10 @@ class CartRepository(
     fun observeCarts(userId: String): Flow<List<ShoppingCartDoc>> = flow {
         val uid = requireUserId()
         check(uid == userId) { "Sesión cambiada; rechazando lectura de otro usuario." }
-        val path = "users/$userId/carts"
+        val path = "carts"
         emitAll(
-            db.collection("users").document(userId).collection("carts")
+            db.collection("carts")
+                .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -70,11 +81,12 @@ class CartRepository(
         val uid = requireUserId()
         check(uid == userId) { "Sesión cambiada; rechazando lectura de otro usuario." }
         require(cartId.isNotBlank()) { "El ID del carrito no puede estar vacío." }
-        val path = "users/$userId/carts/$cartId/items"
+        val path = "carts/$cartId/items"
         emitAll(
-            db.collection("users").document(userId)
-                .collection("carts").document(cartId)
+            db.collection("carts")
+                .document(cartId)
                 .collection("items")
+                .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -97,23 +109,32 @@ class CartRepository(
     }
 
     suspend fun ensureStarterCartIfEmpty(userId: String): Result<String?> {
-        val cartsColPath = "users/$userId/carts"
+        val cartsColPath = "carts"
         return try {
             val uid = requireUserId()
             check(uid == userId)
-            val cartsRef = db.collection("users").document(uid).collection("carts")
-            val existing = cartsRef.limit(1).get().await()
+            val existing = db.collection("carts")
+                .whereArrayContains("memberUids", uid)
+                .limit(1)
+                .get()
+                .await()
             if (!existing.isEmpty) {
                 return Result.success(existing.documents.first().id)
             }
 
-            val newCartRef = cartsRef.document()
+            val newCartRef = db.collection("carts").document()
             val cartId = newCartRef.id
+            val inviteCode = generateInviteCode()
+            val inviteRef = db.collection("cart_invites").document(inviteCode)
+            val members = listOf(uid)
+
             val batch = db.batch()
             batch.set(
                 newCartRef,
                 mapOf(
-                    "userId" to uid,
+                    "ownerId" to uid,
+                    "memberUids" to members,
+                    "inviteCode" to inviteCode,
                     "name" to "Despensa Semanal",
                     "budgetLimit" to 1200.0,
                     "preferredStore" to StoreStrategy.AUTO.key,
@@ -121,11 +142,20 @@ class CartRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
+            batch.set(
+                inviteRef,
+                mapOf(
+                    "cartId" to cartId,
+                    "ownerId" to uid,
+                    "cartName" to "Despensa Semanal",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
 
             val starterProducts = CatalogData.products.filter { it.productId in CatalogData.starterProductIds }
             starterProducts.forEach { prod ->
                 val itemRef = newCartRef.collection("items").document()
-                batch.set(itemRef, buildItemCreatePayload(uid, cartId, prod, quantity = 1L))
+                batch.set(itemRef, buildItemCreatePayload(uid, members, cartId, prod, quantity = 1L))
             }
 
             batch.commit().await()
@@ -141,29 +171,109 @@ class CartRepository(
     suspend fun createCart(userId: String, name: String, budgetLimit: Double): Result<String> {
         val cleanName = name.trim().take(60)
         val safeBudget = budgetLimit.coerceIn(0.0, 1_000_000.0)
-        var docPath = "users/$userId/carts"
+        var docPath = "carts"
         return try {
             val uid = requireUserId()
             check(uid == userId)
             require(cleanName.isNotEmpty()) { "Ingresa un nombre para el carrito." }
-            val cartRef = db.collection("users").document(uid).collection("carts").document()
+            val cartRef = db.collection("carts").document()
+            val inviteCode = generateInviteCode()
+            val inviteRef = db.collection("cart_invites").document(inviteCode)
             docPath = cartRef.path
-            cartRef.set(
+
+            val batch = db.batch()
+            batch.set(
+                cartRef,
                 mapOf(
-                    "userId" to uid,
+                    "ownerId" to uid,
+                    "memberUids" to listOf(uid),
+                    "inviteCode" to inviteCode,
                     "name" to cleanName,
                     "budgetLimit" to safeBudget,
                     "preferredStore" to StoreStrategy.AUTO.key,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
+            batch.set(
+                inviteRef,
+                mapOf(
+                    "cartId" to cartRef.id,
+                    "ownerId" to uid,
+                    "cartName" to cleanName,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
             Result.success(cartRef.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
             Result.failure(e)
+        }
+    }
+
+    suspend fun joinCartByInviteCode(userId: String, rawInviteCode: String): Result<String> {
+        val code = rawInviteCode.trim().uppercase().filter { it.isLetterOrDigit() }
+        var docPath = "cart_invites/$code"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(code.length in 6..16) { "El código familiar debe tener entre 6 y 16 caracteres." }
+
+            val inviteSnap = db.collection("cart_invites").document(code).get().await()
+            if (!inviteSnap.exists()) {
+                return Result.failure(IllegalArgumentException("Código de invitación no encontrado."))
+            }
+            val cartId = inviteSnap.getString("cartId").orEmpty()
+            if (cartId.isBlank()) {
+                return Result.failure(IllegalStateException("Invitación inválida."))
+            }
+
+            docPath = "carts/$cartId"
+            db.collection("carts").document(cartId)
+                .update(
+                    mapOf(
+                        "memberUids" to FieldValue.arrayUnion(uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+
+            Result.success(cartId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncMemberUidsToItems(cart: ShoppingCartDoc, items: List<CartItemDoc>) {
+        if (cart.id.isBlank() || cart.memberUids.isEmpty()) return
+        val uid = auth.currentUser?.uid ?: return
+        if (uid !in cart.memberUids) return
+
+        val outdated = items.filter { it.memberUids != cart.memberUids }
+        if (outdated.isEmpty()) return
+
+        try {
+            val batch = db.batch()
+            outdated.forEach { item ->
+                val ref = db.collection("carts").document(cart.id).collection("items").document(item.id)
+                batch.update(
+                    ref,
+                    mapOf(
+                        "memberUids" to cart.memberUids,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "carts/${cart.id}/items")
         }
     }
 
@@ -176,12 +286,12 @@ class CartRepository(
     ): Result<Unit> {
         val cleanName = name.trim().take(60)
         val safeBudget = budgetLimit.coerceIn(0.0, 1_000_000.0)
-        val docPath = "users/$userId/carts/$cartId"
+        val docPath = "carts/$cartId"
         return try {
             val uid = requireUserId()
             check(uid == userId)
             require(cartId.isNotBlank() && cleanName.isNotEmpty())
-            db.collection("users").document(uid).collection("carts").document(cartId)
+            db.collection("carts").document(cartId)
                 .update(
                     mapOf(
                         "name" to cleanName,
@@ -201,28 +311,30 @@ class CartRepository(
 
     suspend fun addProductToCart(
         userId: String,
-        cartId: String,
+        cart: ShoppingCartDoc,
         product: CatalogProduct,
         existingItems: List<CartItemDoc>
     ): Result<Unit> {
         val existingMatch = existingItems.firstOrNull {
-            it.productId == product.productId || it.name.equals(product.name, ignoreCase = true)
+            it.productId == product.productId ||
+                (product.barcode.isNotBlank() && it.barcode == product.barcode) ||
+                it.name.equals(product.name, ignoreCase = true)
         }
         if (existingMatch != null) {
             val nextQty = (existingMatch.quantity + 1L).coerceAtMost(99L)
-            return updateItemQuantity(userId, cartId, existingMatch.id, nextQty)
+            return updateItemQuantity(userId, cart.id, existingMatch.id, nextQty)
         }
 
-        var docPath = "users/$userId/carts/$cartId/items"
+        var docPath = "carts/${cart.id}/items"
         return try {
             val uid = requireUserId()
             check(uid == userId)
-            require(cartId.isNotBlank())
-            val itemRef = db.collection("users").document(uid)
-                .collection("carts").document(cartId)
-                .collection("items").document()
+            require(cart.id.isNotBlank())
+            val ownerId = cart.ownerId.ifBlank { uid }
+            val members = cart.memberUids.ifEmpty { listOf(ownerId) }
+            val itemRef = db.collection("carts").document(cart.id).collection("items").document()
             docPath = itemRef.path
-            itemRef.set(buildItemCreatePayload(uid, cartId, product, quantity = 1L)).await()
+            itemRef.set(buildItemCreatePayload(ownerId, members, cart.id, product, quantity = 1L)).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -242,14 +354,12 @@ class CartRepository(
             return deleteCartItem(userId, cartId, itemId)
         }
         val clamped = newQuantity.coerceIn(1L, 99L)
-        val docPath = "users/$userId/carts/$cartId/items/$itemId"
+        val docPath = "carts/$cartId/items/$itemId"
         return try {
             val uid = requireUserId()
             check(uid == userId)
             require(cartId.isNotBlank() && itemId.isNotBlank())
-            db.collection("users").document(uid)
-                .collection("carts").document(cartId)
-                .collection("items").document(itemId)
+            db.collection("carts").document(cartId).collection("items").document(itemId)
                 .update(
                     mapOf(
                         "quantity" to clamped,
@@ -271,14 +381,12 @@ class CartRepository(
         itemId: String,
         checked: Boolean
     ): Result<Unit> {
-        val docPath = "users/$userId/carts/$cartId/items/$itemId"
+        val docPath = "carts/$cartId/items/$itemId"
         return try {
             val uid = requireUserId()
             check(uid == userId)
             require(cartId.isNotBlank() && itemId.isNotBlank())
-            db.collection("users").document(uid)
-                .collection("carts").document(cartId)
-                .collection("items").document(itemId)
+            db.collection("carts").document(cartId).collection("items").document(itemId)
                 .update(
                     mapOf(
                         "checked" to checked,
@@ -304,29 +412,34 @@ class CartRepository(
         }
         val altStore = StoreBrand.fromKey(item.cheaperAltStore)
         val altBase = item.cheaperAltPrice.coerceIn(1.0, 100_000.0)
-        // Generate realistic 4-store pricing centered on the cheaper alternative
-        val pAlsuper = if (altStore == StoreBrand.ALSUPER) altBase else (altBase * 1.07)
-        val pWalmart = if (altStore == StoreBrand.WALMART) altBase else (altBase * 1.09)
-        val pChedraui = if (altStore == StoreBrand.CHEDRAUI) altBase else (altBase * 1.05)
-        val pSoriana = if (altStore == StoreBrand.SORIANA) altBase else (altBase * 1.08)
+        val round2 = { v: Double -> max(1.0, (v * 100).toInt() / 100.0) }
+        val pAlsuper = if (altStore == StoreBrand.ALSUPER) altBase else round2(altBase * 1.07)
+        val pWalmart = if (altStore == StoreBrand.WALMART) altBase else round2(altBase * 1.09)
+        val pChedraui = if (altStore == StoreBrand.CHEDRAUI) altBase else round2(altBase * 1.05)
+        val pSoriana = if (altStore == StoreBrand.SORIANA) altBase else round2(altBase * 1.08)
+        val pHeb = if (altStore == StoreBrand.HEB) altBase else round2(altBase * 1.06)
+        val pCostco = if (altStore == StoreBrand.COSTCO) altBase else round2(altBase * 1.03)
+        val pAurrera = if (altStore == StoreBrand.AURRERA) altBase else round2(altBase * 1.04)
 
-        val docPath = "users/$userId/carts/$cartId/items/${item.id}"
+        val docPath = "carts/$cartId/items/${item.id}"
         return try {
             val uid = requireUserId()
             check(uid == userId)
-            db.collection("users").document(uid)
-                .collection("carts").document(cartId)
-                .collection("items").document(item.id)
+            db.collection("carts").document(cartId).collection("items").document(item.id)
                 .update(
                     mapOf(
                         "productId" to "alt_${item.productId}".take(128),
+                        "barcode" to "",
                         "name" to item.cheaperAltName.take(100),
                         "brand" to "Marca Ahorro",
                         "promoNote" to "Optimizado por NeoCart en ${altStore.displayName}",
-                        "priceAlsuper" to max(1.0, (pAlsuper * 100).toInt() / 100.0),
-                        "priceWalmart" to max(1.0, (pWalmart * 100).toInt() / 100.0),
-                        "priceChedraui" to max(1.0, (pChedraui * 100).toInt() / 100.0),
-                        "priceSoriana" to max(1.0, (pSoriana * 100).toInt() / 100.0),
+                        "priceAlsuper" to pAlsuper,
+                        "priceWalmart" to pWalmart,
+                        "priceChedraui" to pChedraui,
+                        "priceSoriana" to pSoriana,
+                        "priceHeb" to pHeb,
+                        "priceCostco" to pCostco,
+                        "priceAurrera" to pAurrera,
                         "cheaperAltName" to "",
                         "cheaperAltPrice" to 0.0,
                         "cheaperAltStore" to "",
@@ -343,14 +456,12 @@ class CartRepository(
     }
 
     suspend fun deleteCartItem(userId: String, cartId: String, itemId: String): Result<Unit> {
-        val docPath = "users/$userId/carts/$cartId/items/$itemId"
+        val docPath = "carts/$cartId/items/$itemId"
         return try {
             val uid = requireUserId()
             check(uid == userId)
             require(cartId.isNotBlank() && itemId.isNotBlank())
-            db.collection("users").document(uid)
-                .collection("carts").document(cartId)
-                .collection("items").document(itemId)
+            db.collection("carts").document(cartId).collection("items").document(itemId)
                 .delete()
                 .await()
             Result.success(Unit)
@@ -363,15 +474,18 @@ class CartRepository(
     }
 
     private fun buildItemCreatePayload(
-        uid: String,
+        ownerId: String,
+        memberUids: List<String>,
         cartId: String,
         product: CatalogProduct,
         quantity: Long
     ): Map<String, Any> {
         return mapOf(
-            "userId" to uid,
+            "ownerId" to ownerId,
+            "memberUids" to memberUids,
             "cartId" to cartId,
             "productId" to product.productId.take(128).ifBlank { "prod_${System.currentTimeMillis()}" },
+            "barcode" to product.barcode.trim().take(32),
             "name" to product.name.trim().take(100).ifBlank { "Producto" },
             "brand" to product.brand.trim().take(60),
             "category" to product.category.trim().take(40).ifBlank { "Abarrotes" },
@@ -382,6 +496,9 @@ class CartRepository(
             "priceWalmart" to product.priceWalmart.coerceIn(0.0, 100_000.0),
             "priceChedraui" to product.priceChedraui.coerceIn(0.0, 100_000.0),
             "priceSoriana" to product.priceSoriana.coerceIn(0.0, 100_000.0),
+            "priceHeb" to product.priceHeb.coerceIn(0.0, 100_000.0),
+            "priceCostco" to product.priceCostco.coerceIn(0.0, 100_000.0),
+            "priceAurrera" to product.priceAurrera.coerceIn(0.0, 100_000.0),
             "promoNote" to product.promoNote.trim().take(160),
             "cheaperAltName" to product.cheaperAltName.trim().take(100),
             "cheaperAltPrice" to product.cheaperAltPrice.coerceIn(0.0, 100_000.0),

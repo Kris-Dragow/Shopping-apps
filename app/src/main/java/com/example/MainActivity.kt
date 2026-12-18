@@ -43,7 +43,7 @@ class MainActivity : ComponentActivity() {
         val themePrefs = ThemePreferencesRepository(applicationContext)
 
         setContent {
-            val isDarkTheme by themePrefs.isDarkModeFlow.collectAsStateWithLifecycle(initialValue = true)
+            val isDarkTheme by themePrefs.isDarkModeFlow.collectAsStateWithLifecycle(initialValue = false)
             val scope = rememberCoroutineScope()
 
             NeoCartTheme(darkTheme = isDarkTheme) {

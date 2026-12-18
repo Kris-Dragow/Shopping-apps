@@ -110,7 +110,6 @@ object ComparisonEngine {
     fun buildSmartAlerts(items: List<CartItemDoc>): List<SmartDealAlert> {
         val alerts = mutableListOf<SmartDealAlert>()
 
-        // 1. Price bugs & flash offers on items in cart (or featured catalog bugs)
         items.forEach { item ->
             val cheapest = item.cheapestStore()
             val minPrice = item.priceFor(cheapest)
@@ -149,7 +148,6 @@ object ComparisonEngine {
                 )
             }
 
-            // 2. Cheaper similar alternative
             if (item.cheaperAltName.isNotBlank() && item.cheaperAltPrice > 0.0) {
                 val currentBest = item.minUnitPrice()
                 val diffPerUnit = currentBest - item.cheaperAltPrice
@@ -174,33 +172,23 @@ object ComparisonEngine {
             }
         }
 
-        // 3. Always include catalog price bugs not yet in cart as discovery alerts
         val cartProductIds = items.map { it.productId }.toSet()
         CatalogData.products.filter { it.isPriceBug && it.productId !in cartProductIds }.forEach { prod ->
-            val cheapest = StoreBrand.entries.minBy {
-                when (it) {
-                    StoreBrand.ALSUPER -> prod.priceAlsuper
-                    StoreBrand.WALMART -> prod.priceWalmart
-                    StoreBrand.CHEDRAUI -> prod.priceChedraui
-                    StoreBrand.SORIANA -> prod.priceSoriana
-                }
-            }
-            val minP = listOf(prod.priceAlsuper, prod.priceWalmart, prod.priceChedraui, prod.priceSoriana).min()
-            val maxP = listOf(prod.priceAlsuper, prod.priceWalmart, prod.priceChedraui, prod.priceSoriana).max()
+            val minPair = prod.minPricePair()
+            val maxP = prod.maxPrice()
             alerts.add(
                 SmartDealAlert(
                     id = "discover_bug_${prod.productId}",
                     type = DealType.PRICE_BUG,
-                    store = cheapest,
+                    store = minPair.first,
                     title = "Radar Global: ${prod.name}",
                     subtitle = prod.promoNote,
-                    savingsAmount = (maxP - minP).coerceAtLeast(0.0),
+                    savingsAmount = (maxP - minPair.second).coerceAtLeast(0.0),
                     badgeText = "RADAR BUG"
                 )
             )
         }
 
-        // 4. Strategic pro tips for each supermarket
         StoreBrand.entries.forEach { store ->
             alerts.add(
                 SmartDealAlert(
@@ -216,6 +204,58 @@ object ComparisonEngine {
         }
 
         return alerts.sortedBy { it.type.ordinal }
+    }
+
+    fun formatAisleExportText(
+        cartName: String,
+        items: List<CartItemDoc>,
+        summary: CartComparisonSummary
+    ): String {
+        if (items.isEmpty()) {
+            return "Lista NeoCart ($cartName): aún no hay artículos en el carrito."
+        }
+        val aisleOrder = listOf(
+            "Frutas y Verduras",
+            "Carnes y Pollo",
+            "Lácteos",
+            "Abarrotes",
+            "Bebidas",
+            "Higiene y Limpieza"
+        )
+        val grouped = items.groupBy { it.category.ifBlank { "Abarrotes" } }
+        val orderedKeys = grouped.keys.sortedBy { cat ->
+            val idx = aisleOrder.indexOfFirst { it.equals(cat, ignoreCase = true) }
+            if (idx >= 0) idx else Int.MAX_VALUE
+        }
+
+        return buildString {
+            appendLine("🛒 *NeoCart - $cartName* (Lista por pasillos)")
+            summary.bestStore?.let { best ->
+                appendLine(
+                    "🏆 Mejor tienda hoy: ${best.displayName} • Total ${formatMxn(summary.bestTotal)} (Ahorras ${formatMxn(summary.maxSavings)} / ${summary.savingsPercent}%)"
+                )
+            }
+            if (summary.splitCartSavings > summary.maxSavings + 5.0) {
+                appendLine("⚡ Compra dividida recomendada: ${formatMxn(summary.splitCartTotal)}")
+            }
+            appendLine()
+
+            orderedKeys.forEach { aisle ->
+                appendLine("📍 *Pasillo: $aisle*")
+                val aisleItems = grouped[aisle].orEmpty().sortedWith(compareBy<CartItemDoc> { it.checked }.thenBy { it.name })
+                aisleItems.forEach { item ->
+                    val mark = if (item.checked) "[x]" else "[ ]"
+                    val bestItemStore = item.cheapestStore()
+                    val unitPrice = item.priceFor(bestItemStore)
+                    val lineTotal = unitPrice * item.quantity
+                    appendLine(
+                        "$mark ${item.quantity}x ${item.name} (${item.unit}) — ${bestItemStore.displayName} ${formatMxn(lineTotal)}"
+                    )
+                }
+                appendLine()
+            }
+            appendLine("Generado con NeoCart • Comparador 7 Supermercados")
+        }.trim()
     }
 
     fun formatMxn(amount: Double): String {

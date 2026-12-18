@@ -2,12 +2,21 @@
   "entities": {
     "ShoppingCart": {
       "title": "ShoppingCart",
-      "description": "User-owned shopping cart with target budget and preferred supermarket.",
+      "description": "Shared or personal shopping cart with family member access, invite code, budget, and preferred supermarket.",
       "type": "object",
       "properties": {
-        "userId": {
+        "ownerId": {
           "type": "string",
-          "description": "Owner Firebase Auth UID."
+          "description": "Creator/Owner Firebase Auth UID."
+        },
+        "memberUids": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Authorized member UIDs (always includes ownerId)."
+        },
+        "inviteCode": {
+          "type": "string",
+          "description": "Short alphanumeric code to invite family members."
         },
         "name": {
           "type": "string",
@@ -19,7 +28,7 @@
         },
         "preferredStore": {
           "type": "string",
-          "enum": ["AUTO", "ALSUPER", "WALMART", "CHEDRAUI", "SORIANA"],
+          "enum": ["AUTO", "ALSUPER", "WALMART", "CHEDRAUI", "SORIANA", "HEB", "COSTCO", "AURRERA"],
           "description": "Selected comparison strategy or store."
         },
         "createdAt": {
@@ -33,16 +42,46 @@
           "description": "Server timestamp when cart was last updated (submit FieldValue.serverTimestamp())."
         }
       },
-      "required": ["userId", "name", "budgetLimit", "preferredStore", "createdAt", "updatedAt"]
+      "required": ["ownerId", "memberUids", "inviteCode", "name", "budgetLimit", "preferredStore", "createdAt", "updatedAt"]
+    },
+    "CartInvite": {
+      "title": "CartInvite",
+      "description": "Invite code lookup record pointing to a shared shopping cart.",
+      "type": "object",
+      "properties": {
+        "cartId": {
+          "type": "string",
+          "description": "Target ShoppingCart document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Cart owner UID."
+        },
+        "cartName": {
+          "type": "string",
+          "description": "Cart name preview for joining members."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when invite was created."
+        }
+      },
+      "required": ["cartId", "ownerId", "cartName", "createdAt"]
     },
     "CartItem": {
       "title": "CartItem",
-      "description": "Line item inside a user's shopping cart with prices across Alsuper, Walmart, Chedraui, and Soriana.",
+      "description": "Line item inside a shopping cart with prices across Alsuper, Walmart, Chedraui, Soriana, HEB, Costco, and Bodega Aurrera.",
       "type": "object",
       "properties": {
-        "userId": {
+        "ownerId": {
           "type": "string",
-          "description": "Denormalized owner Firebase Auth UID."
+          "description": "Denormalized cart owner UID."
+        },
+        "memberUids": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Denormalized cart member UIDs for fast list queries."
         },
         "cartId": {
           "type": "string",
@@ -50,7 +89,11 @@
         },
         "productId": {
           "type": "string",
-          "description": "Catalog or AI-generated product identifier."
+          "description": "Catalog, scanned, or AI-generated product identifier."
+        },
+        "barcode": {
+          "type": "string",
+          "description": "Optional EAN-13/UPC barcode."
         },
         "name": {
           "type": "string",
@@ -76,65 +119,41 @@
           "type": "boolean",
           "description": "Whether the user already picked this item in store."
         },
-        "priceAlsuper": {
-          "type": "number",
-          "description": "Unit price in MXN at Alsuper."
-        },
-        "priceWalmart": {
-          "type": "number",
-          "description": "Unit price in MXN at Walmart."
-        },
-        "priceChedraui": {
-          "type": "number",
-          "description": "Unit price in MXN at Chedraui."
-        },
-        "priceSoriana": {
-          "type": "number",
-          "description": "Unit price in MXN at Soriana."
-        },
-        "promoNote": {
-          "type": "string",
-          "description": "Active deal, price bug, or tip associated with this product."
-        },
-        "cheaperAltName": {
-          "type": "string",
-          "description": "Name of a similar cheaper alternative product if available."
-        },
-        "cheaperAltPrice": {
-          "type": "number",
-          "description": "Unit price in MXN of the cheaper alternative."
-        },
-        "cheaperAltStore": {
-          "type": "string",
-          "description": "Store offering the cheaper alternative."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when item was added (submit FieldValue.serverTimestamp())."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when item was last updated (submit FieldValue.serverTimestamp())."
-        }
+        "priceAlsuper": { "type": "number", "description": "Unit price in MXN at Alsuper." },
+        "priceWalmart": { "type": "number", "description": "Unit price in MXN at Walmart." },
+        "priceChedraui": { "type": "number", "description": "Unit price in MXN at Chedraui." },
+        "priceSoriana": { "type": "number", "description": "Unit price in MXN at Soriana." },
+        "priceHeb": { "type": "number", "description": "Unit price in MXN at HEB." },
+        "priceCostco": { "type": "number", "description": "Unit price in MXN at Costco." },
+        "priceAurrera": { "type": "number", "description": "Unit price in MXN at Bodega Aurrera." },
+        "promoNote": { "type": "string", "description": "Active deal, price bug, or tip." },
+        "cheaperAltName": { "type": "string", "description": "Name of a similar cheaper alternative product." },
+        "cheaperAltPrice": { "type": "number", "description": "Unit price in MXN of the cheaper alternative." },
+        "cheaperAltStore": { "type": "string", "description": "Store offering the cheaper alternative." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "userId", "cartId", "productId", "name", "brand", "category", "unit",
-        "quantity", "checked", "priceAlsuper", "priceWalmart", "priceChedraui",
-        "priceSoriana", "promoNote", "cheaperAltName", "cheaperAltPrice",
-        "cheaperAltStore", "createdAt", "updatedAt"
+        "ownerId", "memberUids", "cartId", "productId", "barcode", "name", "brand",
+        "category", "unit", "quantity", "checked", "priceAlsuper", "priceWalmart",
+        "priceChedraui", "priceSoriana", "priceHeb", "priceCostco", "priceAurrera",
+        "promoNote", "cheaperAltName", "cheaperAltPrice", "cheaperAltStore",
+        "createdAt", "updatedAt"
       ]
     }
   },
   "firestore": {
-    "/users/{userId}/carts/{cartId}": {
+    "/carts/{cartId}": {
       "schema": { "$ref": "#/entities/ShoppingCart" },
-      "description": "Per-user saved shopping carts."
+      "description": "Personal and family-shared shopping carts."
     },
-    "/users/{userId}/carts/{cartId}/items/{itemId}": {
+    "/carts/{cartId}/items/{itemId}": {
       "schema": { "$ref": "#/entities/CartItem" },
-      "description": "Products inside a specific user shopping cart."
+      "description": "Products inside a specific shopping cart."
+    },
+    "/cart_invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/CartInvite" },
+      "description": "Invite code lookup for joining family-shared carts."
     }
   }
 }

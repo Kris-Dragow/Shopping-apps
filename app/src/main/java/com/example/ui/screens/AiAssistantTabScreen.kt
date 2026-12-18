@@ -285,12 +285,7 @@ private fun AiChatBubble(
                     color = neo.neonBlue
                 )
                 message.suggestedProducts.forEach { prod ->
-                    val bestPair = listOf(
-                        StoreBrand.ALSUPER to prod.priceAlsuper,
-                        StoreBrand.WALMART to prod.priceWalmart,
-                        StoreBrand.CHEDRAUI to prod.priceChedraui,
-                        StoreBrand.SORIANA to prod.priceSoriana
-                    ).minBy { it.second }
+                    val bestPair = prod.minPricePair()
 
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -324,7 +319,9 @@ private fun AiChatBubble(
                             }
 
                             Text(
-                                text = "Alsuper ${ComparisonEngine.formatMxn(prod.priceAlsuper)} | Walmart ${ComparisonEngine.formatMxn(prod.priceWalmart)} | Chedraui ${ComparisonEngine.formatMxn(prod.priceChedraui)} | Soriana ${ComparisonEngine.formatMxn(prod.priceSoriana)}",
+                                text = StoreBrand.entries.joinToString(" | ") { st ->
+                                    "${st.shortCode} ${ComparisonEngine.formatMxn(prod.priceFor(st))}"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = neo.hudMutedText
                             )

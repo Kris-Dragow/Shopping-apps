@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -30,13 +32,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,9 +71,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,12 +88,14 @@ import com.example.data.ComparisonEngine
 import com.example.model.CartComparisonSummary
 import com.example.model.CartItemDoc
 import com.example.model.CatalogProduct
+import com.example.model.ReceiptScanResult
 import com.example.model.ShoppingCartDoc
-import com.example.model.StoreBrand
 import com.example.model.StoreStrategy
 import com.example.model.TtsPlaybackState
 import com.example.model.UiState
 import com.example.ui.components.NeonHudCard
+import com.example.ui.components.PriceHistorySheetContent
+import com.example.ui.components.ScannerSheetContent
 import com.example.ui.components.StoreBadge
 import com.example.ui.components.TtsVoicePillButton
 import com.example.ui.theme.LocalNeoColors
@@ -101,10 +114,18 @@ fun CartTabScreen(
     itemsState: UiState<List<CartItemDoc>>,
     summary: CartComparisonSummary,
     ttsState: TtsPlaybackState,
+    isScanningReceipt: Boolean,
+    lastReceiptScan: ReceiptScanResult?,
     onSelectCart: (String) -> Unit,
     onCreateCart: (String, Double) -> Unit,
+    onJoinCartByCode: (String) -> Unit,
     onUpdateCartSettings: (String, Double, StoreStrategy) -> Unit,
     onAddProduct: (CatalogProduct) -> Unit,
+    onBarcodeScannedAdd: (String) -> CatalogProduct,
+    onAnalyzeReceiptBitmap: (Bitmap) -> Unit,
+    onAddAllReceiptProducts: (List<CatalogProduct>) -> Unit,
+    onClearReceiptResult: () -> Unit,
+    onBuildAisleExportText: () -> String,
     onUpdateQuantity: (CartItemDoc, Long) -> Unit,
     onToggleChecked: (CartItemDoc) -> Unit,
     onSwapAlternative: (String) -> Unit,
@@ -112,11 +133,15 @@ fun CartTabScreen(
     onSpeakSummary: () -> Unit,
     onGoToAiTab: () -> Unit
 ) {
+    val context = LocalContext.current
     val neo = LocalNeoColors.current
     var sortOption by remember { mutableStateOf(CartSortOption.CATEGORY) }
     var showCatalogSheet by remember { mutableStateOf(false) }
+    var showScannerSheet by remember { mutableStateOf(false) }
+    var showFamilyDialog by remember { mutableStateOf(false) }
     var showNewCartDialog by remember { mutableStateOf(false) }
     var showEditCartDialog by remember { mutableStateOf(false) }
+    var historyItem by remember { mutableStateOf<CartItemDoc?>(null) }
 
     val carts = (cartsState as? UiState.Success)?.data.orEmpty()
     val rawItems = (itemsState as? UiState.Success)?.data.orEmpty()
@@ -146,7 +171,7 @@ fun CartTabScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Cart Selector Row
+            // 1. Cart Selector + Family Join Row
             item {
                 Row(
                     modifier = Modifier
@@ -161,8 +186,9 @@ fun CartTabScreen(
                             selected = selected,
                             onClick = { onSelectCart(cart.id) },
                             label = {
+                                val suffix = if (cart.memberUids.size > 1) " (${cart.memberUids.size})" else ""
                                 Text(
-                                    text = cart.name,
+                                    text = "${cart.name}$suffix",
                                     style = MaterialTheme.typography.labelLarge
                                 )
                             },
@@ -202,6 +228,27 @@ fun CartTabScreen(
                             color = neo.neonGreen
                         )
                     }
+
+                    OutlinedButton(
+                        onClick = { showFamilyDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, neo.neonBlue.copy(alpha = 0.6f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("family_share_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.GroupAdd,
+                            contentDescription = "Compartir carrito en familia",
+                            tint = neo.neonBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Familia",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = neo.neonBlue
+                        )
+                    }
                 }
             }
 
@@ -229,10 +276,33 @@ fun CartTabScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 val checkedCount = rawItems.count { it.checked }
+                                val memberLabel = activeCart?.let {
+                                    if (it.memberUids.size > 1) " • ${it.memberUids.size} familiares" else ""
+                                }.orEmpty()
                                 Text(
-                                    text = "${rawItems.size} productos • $checkedCount marcados en tienda",
+                                    text = "${rawItems.size} productos • $checkedCount marcados$memberLabel",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = neo.hudMutedText
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    val exportText = onBuildAisleExportText()
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, "Lista NeoCart por pasillos")
+                                        putExtra(Intent.EXTRA_TEXT, exportText)
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, "Exportar lista por pasillos"))
+                                },
+                                modifier = Modifier.testTag("export_aisle_list_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Share,
+                                    contentDescription = "Exportar lista ordenada por pasillos",
+                                    tint = neo.neonGreen,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
 
@@ -249,7 +319,6 @@ fun CartTabScreen(
                             }
                         }
 
-                        // Best Store + Savings Highlight
                         if (summary.bestStore != null) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -294,7 +363,6 @@ fun CartTabScreen(
                             }
                         }
 
-                        // Budget progress bar
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -322,7 +390,7 @@ fun CartTabScreen(
                             )
                         }
 
-                        // Action row: Add product + Gemini TTS narration
+                        // Action row: Add product + Scan barcode/ticket + Gemini TTS narration
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -335,6 +403,7 @@ fun CartTabScreen(
                                     containerColor = neo.neonBlue,
                                     contentColor = if (neo.isDark) Color(0xFF070B14) else Color.White
                                 ),
+                                contentPadding = PaddingValues(horizontal = 12.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
@@ -345,18 +414,41 @@ fun CartTabScreen(
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "Agregar producto",
+                                    text = "Agregar",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = { showScannerSheet = true },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, neo.neonBlue.copy(alpha = 0.7f)),
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("open_scanner_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.QrCodeScanner,
+                                    contentDescription = "Escanear código o ticket",
+                                    tint = neo.neonBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Escanear",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = neo.neonBlue
                                 )
                             }
 
                             TtsVoicePillButton(
                                 targetId = "cart_verdict",
                                 ttsState = ttsState,
-                                idleLabel = "Voz IA",
+                                idleLabel = "Voz",
                                 onClick = onSpeakSummary,
                                 testTag = "cart_tts_button"
                             )
@@ -445,7 +537,7 @@ fun CartTabScreen(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "Agrega productos del catálogo o pídele a Gemini IA que busque las opciones más baratas.",
+                                        text = "Explora el catálogo de 7 tiendas, escanea un código/ticket o pídele a Gemini IA.",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = neo.hudMutedText
                                     )
@@ -454,13 +546,19 @@ fun CartTabScreen(
                                             onClick = { showCatalogSheet = true },
                                             modifier = Modifier.testTag("empty_add_product_button")
                                         ) {
-                                            Text("Explorar catálogo")
+                                            Text("Catálogo")
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showScannerSheet = true },
+                                            modifier = Modifier.testTag("empty_scan_button")
+                                        ) {
+                                            Text("Escanear")
                                         }
                                         OutlinedButton(
                                             onClick = onGoToAiTab,
                                             modifier = Modifier.testTag("empty_ask_ai_button")
                                         ) {
-                                            Text("Pedir a la IA")
+                                            Text("IA")
                                         }
                                     }
                                 }
@@ -474,6 +572,7 @@ fun CartTabScreen(
                                 onIncrement = { onUpdateQuantity(item, 1L) },
                                 onDecrement = { onUpdateQuantity(item, -1L) },
                                 onSwapAlternative = { onSwapAlternative(item.id) },
+                                onOpenHistory = { historyItem = item },
                                 onDelete = { onDeleteItem(item.id) }
                             )
                         }
@@ -491,15 +590,54 @@ fun CartTabScreen(
             containerColor = MaterialTheme.colorScheme.surface
         ) {
             CatalogPickerSheetContent(
-                onAddProduct = { product ->
-                    onAddProduct(product)
-                },
+                onAddProduct = onAddProduct,
                 onAskAiInstead = {
                     showCatalogSheet = false
                     onGoToAiTab()
                 }
             )
         }
+    }
+
+    if (showScannerSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showScannerSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            ScannerSheetContent(
+                isScanningReceipt = isScanningReceipt,
+                lastReceiptScan = lastReceiptScan,
+                onBarcodeScannedAdd = onBarcodeScannedAdd,
+                onAnalyzeReceiptBitmap = onAnalyzeReceiptBitmap,
+                onAddProduct = onAddProduct,
+                onAddAllReceiptProducts = onAddAllReceiptProducts,
+                onClearReceiptResult = onClearReceiptResult
+            )
+        }
+    }
+
+    historyItem?.let { target ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { historyItem = null },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            PriceHistorySheetContent(item = target)
+        }
+    }
+
+    if (showFamilyDialog) {
+        FamilyShareDialog(
+            activeCart = activeCart,
+            onDismiss = { showFamilyDialog = false },
+            onJoinByCode = { code ->
+                onJoinCartByCode(code)
+                showFamilyDialog = false
+            }
+        )
     }
 
     if (showNewCartDialog) {
@@ -540,6 +678,7 @@ private fun CartItemCard(
     onIncrement: () -> Unit,
     onDecrement: () -> Unit,
     onSwapAlternative: () -> Unit,
+    onOpenHistory: () -> Unit,
     onDelete: () -> Unit
 ) {
     val neo = LocalNeoColors.current
@@ -598,6 +737,18 @@ private fun CartItemCard(
                 }
 
                 IconButton(
+                    onClick = onOpenHistory,
+                    modifier = Modifier.testTag("history_item_${item.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Timeline,
+                        contentDescription = "Ver gráfica de precios de ${item.name}",
+                        tint = neo.neonBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                IconButton(
                     onClick = onDelete,
                     modifier = Modifier.testTag("delete_item_${item.id}")
                 ) {
@@ -635,7 +786,6 @@ private fun CartItemCard(
                     )
                 }
 
-                // Quantity Stepper with guaranteed 48dp IconButtons
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -781,7 +931,7 @@ private fun CatalogPickerSheetContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Catálogo 4 Tiendas",
+                text = "Catálogo 7 Tiendas",
                 style = MaterialTheme.typography.headlineSmall
             )
             TextButton(
@@ -795,7 +945,7 @@ private fun CatalogPickerSheetContent(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Buscar leche, huevo, detergente...") },
+            placeholder = { Text("Buscar leche, huevo, aceite...") },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
@@ -819,13 +969,7 @@ private fun CatalogPickerSheetContent(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(filtered, key = { it.productId }) { prod ->
-                val prices = listOf(
-                    StoreBrand.ALSUPER to prod.priceAlsuper,
-                    StoreBrand.WALMART to prod.priceWalmart,
-                    StoreBrand.CHEDRAUI to prod.priceChedraui,
-                    StoreBrand.SORIANA to prod.priceSoriana
-                )
-                val minPair = prices.minBy { it.second }
+                val minPair = prod.minPricePair()
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -889,6 +1033,127 @@ private fun CatalogPickerSheetContent(
             }
         }
     }
+}
+
+@Composable
+private fun FamilyShareDialog(
+    activeCart: ShoppingCartDoc?,
+    onDismiss: () -> Unit,
+    onJoinByCode: (String) -> Unit
+) {
+    val neo = LocalNeoColors.current
+    val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    var inviteInput by remember { mutableStateOf("") }
+    var copied by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Carrito Familiar en Tiempo Real", style = MaterialTheme.typography.headlineSmall) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (activeCart != null && activeCart.inviteCode.isNotBlank()) {
+                    Text(
+                        text = "Comparte este código para editar '${activeCart.name}' en vivo con tu familia:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = neo.hudMutedText
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = neo.hudCard,
+                        border = BorderStroke(1.dp, neo.neonBlue.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = activeCart.inviteCode,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = neo.neonBlue,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${activeCart.memberUids.size} miembro(s) conectado(s)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = neo.neonGreen
+                                )
+                            }
+                            Row {
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(activeCart.inviteCode))
+                                        copied = true
+                                    },
+                                    modifier = Modifier.testTag("copy_invite_code_button")
+                                ) {
+                                    Icon(Icons.Filled.ContentCopy, contentDescription = "Copiar código", tint = neo.neonBlue)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(
+                                                Intent.EXTRA_TEXT,
+                                                "Únete a mi carrito '${activeCart.name}' en NeoCart con el código: ${activeCart.inviteCode}"
+                                            )
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "Invitar familia"))
+                                    },
+                                    modifier = Modifier.testTag("share_invite_code_button")
+                                ) {
+                                    Icon(Icons.Filled.Share, contentDescription = "Compartir código", tint = neo.neonGreen)
+                                }
+                            }
+                        }
+                    }
+                    if (copied) {
+                        Text(
+                            text = "Código copiado al portapapeles.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = neo.neonGreen
+                        )
+                    }
+                }
+
+                Text(
+                    text = "¿Te invitaron a otro carrito?",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                OutlinedTextField(
+                    value = inviteInput,
+                    onValueChange = { ch ->
+                        inviteInput = ch.uppercase().filter { it.isLetterOrDigit() }.take(16)
+                    },
+                    label = { Text("Código familiar") },
+                    placeholder = { Text("Ej. FAM92K8P") },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("join_invite_code_input")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onJoinByCode(inviteInput) },
+                enabled = inviteInput.length >= 6,
+                modifier = Modifier.testTag("join_invite_confirm_button")
+            ) {
+                Text("Unirse")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cerrar")
+            }
+        }
+    )
 }
 
 @Composable

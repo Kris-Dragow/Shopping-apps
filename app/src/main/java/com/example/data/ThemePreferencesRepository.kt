@@ -14,9 +14,9 @@ private val Context.neoSettingsDataStore: DataStore<Preferences> by preferencesD
 class ThemePreferencesRepository(private val context: Context) {
     private val darkModeKey = booleanPreferencesKey("dark_mode_enabled")
 
-    // Default to true (futuristic gaming dark mode) if not yet toggled, or read saved value
+    // Default to false (futuristic light mode) if not yet toggled, or read saved value
     val isDarkModeFlow: Flow<Boolean> = context.neoSettingsDataStore.data.map { prefs ->
-        prefs[darkModeKey] ?: true
+        prefs[darkModeKey] ?: false
     }
 
     suspend fun setDarkMode(enabled: Boolean) {

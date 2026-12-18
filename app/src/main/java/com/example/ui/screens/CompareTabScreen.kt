@@ -6,9 +6,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,12 +26,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Splitscreen
+import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,10 +55,12 @@ import com.example.model.StoreBrand
 import com.example.model.StoreTotalResult
 import com.example.model.TtsPlaybackState
 import com.example.ui.components.NeonHudCard
+import com.example.ui.components.PriceHistorySheetContent
 import com.example.ui.components.StoreBadge
 import com.example.ui.components.TtsVoicePillButton
 import com.example.ui.theme.LocalNeoColors
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CompareTabScreen(
     items: List<CartItemDoc>,
@@ -62,6 +70,7 @@ fun CompareTabScreen(
 ) {
     val neo = LocalNeoColors.current
     var showSplitMode by remember { mutableStateOf(false) }
+    var historyItem by remember { mutableStateOf<CartItemDoc?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -81,7 +90,7 @@ fun CompareTabScreen(
                             style = MaterialTheme.typography.headlineSmall
                         )
                         Text(
-                            text = "Agrega productos en la pestaña Carrito o desde Asistente IA para ver el duelo entre Alsuper, Walmart, Chedraui y Soriana.",
+                            text = "Agrega productos en la pestaña Carrito o desde Asistente IA para ver el duelo entre Alsuper, Walmart, Chedraui, Soriana, HEB, Costco y Bodega Aurrera.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = neo.hudMutedText
                         )
@@ -175,10 +184,10 @@ fun CompareTabScreen(
             }
         }
 
-        // 2. Store Leaderboard Bars
+        // 2. Store Leaderboard Bars (7 stores)
         item {
             Text(
-                text = "RANKING DE TIENDAS",
+                text = "RANKING DE 7 TIENDAS",
                 style = MaterialTheme.typography.labelMedium,
                 color = neo.neonBlue,
                 modifier = Modifier.padding(top = 4.dp)
@@ -275,10 +284,10 @@ fun CompareTabScreen(
             }
         }
 
-        // 4. Per-item 4-store price breakdown
+        // 4. Per-item 7-store breakdown + Price History chart tap
         item {
             Text(
-                text = "DESGLOSE ARTÍCULO POR ARTÍCULO",
+                text = "DESGLOSE POR ARTÍCULO (TOCA PARA VER GRÁFICA)",
                 style = MaterialTheme.typography.labelMedium,
                 color = neo.neonBlue,
                 modifier = Modifier.padding(top = 6.dp)
@@ -286,7 +295,21 @@ fun CompareTabScreen(
         }
 
         items(items, key = { "cmp_${it.id}" }) { item ->
-            ItemComparisonMatrixCard(item = item)
+            ItemComparisonMatrixCard(
+                item = item,
+                onOpenHistory = { historyItem = item }
+            )
+        }
+    }
+
+    historyItem?.let { target ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { historyItem = null },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            PriceHistorySheetContent(item = target)
         }
     }
 }
@@ -325,7 +348,8 @@ private fun StoreLeaderboardRow(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -341,7 +365,7 @@ private fun StoreLeaderboardRow(
                     }
                     StoreBadge(store = result.store, isWinner = isWinner)
                     Text(
-                        text = "${result.cheapestItemsCount} más baratos",
+                        text = "${result.cheapestItemsCount} gan.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = neo.hudMutedText
                     )
@@ -376,15 +400,22 @@ private fun StoreLeaderboardRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ItemComparisonMatrixCard(item: CartItemDoc) {
+private fun ItemComparisonMatrixCard(
+    item: CartItemDoc,
+    onOpenHistory: () -> Unit
+) {
     val neo = LocalNeoColors.current
     val bestStore = item.cheapestStore()
     val worstStore = item.mostExpensiveStore()
 
     NeonHudCard(
         glowColor = neo.hudBorder,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenHistory)
+            .testTag("compare_item_${item.id}")
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -408,18 +439,37 @@ private fun ItemComparisonMatrixCard(item: CartItemDoc) {
                         color = neo.hudMutedText
                     )
                 }
-                val itemSaving = ((item.priceFor(worstStore) - item.priceFor(bestStore)) * item.quantity).coerceAtLeast(0.0)
-                Text(
-                    text = "-${ComparisonEngine.formatMxn(itemSaving)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = neo.neonGreen
-                )
+
+                Column(horizontalAlignment = Alignment.End) {
+                    val itemSaving = ((item.priceFor(worstStore) - item.priceFor(bestStore)) * item.quantity).coerceAtLeast(0.0)
+                    Text(
+                        text = "-${ComparisonEngine.formatMxn(itemSaving)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = neo.neonGreen
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Timeline,
+                            contentDescription = "Ver gráfica histórica",
+                            tint = neo.neonBlue,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "Gráfica 7d",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = neo.neonBlue
+                        )
+                    }
+                }
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                maxItemsInEachRow = 4
             ) {
                 StoreBrand.entries.forEach { store ->
                     val unitPrice = item.priceFor(store)
@@ -432,7 +482,7 @@ private fun ItemComparisonMatrixCard(item: CartItemDoc) {
                     }
 
                     Surface(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f, fill = true),
                         shape = RoundedCornerShape(10.dp),
                         color = when {
                             isMin -> neo.neonGreen.copy(alpha = 0.14f)
@@ -442,7 +492,7 @@ private fun ItemComparisonMatrixCard(item: CartItemDoc) {
                         border = BorderStroke(1.dp, highlightColor.copy(alpha = 0.7f))
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
@@ -460,12 +510,6 @@ private fun ItemComparisonMatrixCard(item: CartItemDoc) {
                                     isMax -> neo.neonRed
                                     else -> MaterialTheme.colorScheme.onSurface
                                 },
-                                maxLines = 1
-                            )
-                            Text(
-                                text = "x${item.quantity}: ${ComparisonEngine.formatMxn(unitPrice * item.quantity)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = neo.hudMutedText,
                                 maxLines = 1
                             )
                         }

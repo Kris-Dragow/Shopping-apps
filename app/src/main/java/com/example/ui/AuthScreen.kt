@@ -121,7 +121,7 @@ fun AuthScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "NEOCART HUD v4.0",
+                            text = "NEOCART HUD • 7 TIENDAS",
                             style = MaterialTheme.typography.labelSmall,
                             color = neo.neonBlue
                         )
@@ -181,8 +181,10 @@ fun AuthScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                Row(
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                androidx.compose.foundation.layout.FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     StoreBrand.entries.forEach { store ->

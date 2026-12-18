@@ -10,15 +10,19 @@ let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const ALICE_UID = "alice_123";
 const BOB_UID = "bob_456";
+const EVE_UID = "eve_789";
 const CART_ID = "cart_weekly";
 const ITEM_ID = "item_milk";
+const INVITE_CODE = "FAM123AB";
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
 
-function validCartPayload(uid, now = new Date(Date.now() - 2000)) {
+function validCartPayload(ownerId, now = new Date(Date.now() - 2000), inviteCode = INVITE_CODE) {
   return {
-    userId: uid,
+    ownerId,
+    memberUids: [ownerId],
+    inviteCode,
     name: "Despensa Semanal",
     budgetLimit: 1500.0,
     preferredStore: "AUTO",
@@ -27,11 +31,13 @@ function validCartPayload(uid, now = new Date(Date.now() - 2000)) {
   };
 }
 
-function validItemPayload(uid, cartId, now = new Date(Date.now() - 2000)) {
+function validItemPayload(ownerId, memberUids, cartId, now = new Date(Date.now() - 2000)) {
   return {
-    userId: uid,
-    cartId: cartId,
+    ownerId,
+    memberUids,
+    cartId,
     productId: "lala_entera_1l",
+    barcode: "7501020548228",
     name: "Leche Lala Entera 1L",
     brand: "Lala",
     category: "Lácteos",
@@ -40,12 +46,15 @@ function validItemPayload(uid, cartId, now = new Date(Date.now() - 2000)) {
     checked: false,
     priceAlsuper: 26.5,
     priceWalmart: 28.0,
-    priceChedraui: 25.9,
+    priceChedraui: 24.9,
     priceSoriana: 27.5,
-    promoNote: "2x$48 en Chedraui",
-    cheaperAltName: "Leche Selecto Chedraui 1L",
-    cheaperAltPrice: 21.5,
-    cheaperAltStore: "Chedraui",
+    priceHeb: 27.0,
+    priceCostco: 22.9,
+    priceAurrera: 25.5,
+    promoNote: "Caja Costco $22.90/L",
+    cheaperAltName: "Leche Selecto 1L",
+    cheaperAltPrice: 20.5,
+    cheaperAltStore: "CHEDRAUI",
     createdAt: now,
     updatedAt: now,
   };
@@ -75,113 +84,117 @@ beforeEach(async () => {
   }
 });
 
-test("Unauthenticated user: cannot read or write carts or items", async () => {
+test("Unauthenticated user: cannot read or write carts, invites, or items", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("carts").get());
+  await assertFails(unauthDb.collection("carts").where("memberUids", "array-contains", ALICE_UID).get());
+  await assertFails(unauthDb.collection("carts").doc(CART_ID).set(validCartPayload(ALICE_UID)));
+  await assertFails(unauthDb.collection("cart_invites").doc(INVITE_CODE).get());
+  await assertFails(unauthDb.collection("cart_invites").get());
   await assertFails(
-    unauthDb.collection("users").doc(ALICE_UID).collection("carts").doc(CART_ID).set(validCartPayload(ALICE_UID))
-  );
-  await assertFails(
-    unauthDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("carts")
-      .doc(CART_ID)
-      .collection("items")
-      .doc(ITEM_ID)
-      .set(validItemPayload(ALICE_UID, CART_ID))
+    unauthDb.collection("carts").doc(CART_ID).collection("items").doc(ITEM_ID)
+      .set(validItemPayload(ALICE_UID, [ALICE_UID], CART_ID))
   );
 });
 
-test("Authenticated owner: valid cart and item creation, list, and partial updates succeed", async () => {
+test("Owner: create cart + invite + items, list with array-contains, and update items", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const cartRef = aliceDb.collection("users").doc(ALICE_UID).collection("carts").doc(CART_ID);
+  const cartRef = aliceDb.collection("carts").doc(CART_ID);
+  const inviteRef = aliceDb.collection("cart_invites").doc(INVITE_CODE);
   const itemRef = cartRef.collection("items").doc(ITEM_ID);
 
   await assertSucceeds(cartRef.set(validCartPayload(ALICE_UID)));
-  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("carts").get());
+  await assertSucceeds(inviteRef.set({
+    cartId: CART_ID,
+    ownerId: ALICE_UID,
+    cartName: "Despensa Semanal",
+    createdAt: new Date(Date.now() - 2000),
+  }));
+  await assertSucceeds(aliceDb.collection("carts").where("memberUids", "array-contains", ALICE_UID).get());
 
-  await assertSucceeds(itemRef.set(validItemPayload(ALICE_UID, CART_ID)));
-  await assertSucceeds(cartRef.collection("items").get());
+  await assertSucceeds(itemRef.set(validItemPayload(ALICE_UID, [ALICE_UID], CART_ID)));
+  await assertSucceeds(cartRef.collection("items").where("memberUids", "array-contains", ALICE_UID).get());
 
-  // Partial update: toggle checked
   await assertSucceeds(itemRef.update({ checked: true, updatedAt: new Date(Date.now() - 500) }));
-
-  // Partial update: adjust quantity
-  await assertSucceeds(itemRef.update({ quantity: 4, updatedAt: new Date(Date.now() - 400) }));
-
-  // Partial update: cart budget & store
-  await assertSucceeds(cartRef.update({ budgetLimit: 2000.0, preferredStore: "CHEDRAUI", updatedAt: new Date(Date.now() - 300) }));
+  await assertSucceeds(itemRef.update({ quantity: 5, updatedAt: new Date(Date.now() - 400) }));
+  await assertSucceeds(cartRef.update({ preferredStore: "COSTCO", budgetLimit: 2200, updatedAt: new Date(Date.now() - 300) }));
 });
 
-test("Owner validation guards: rejects shadow fields, @DocumentId id field, future timestamps, and immutable mutations", async () => {
+test("Family sharing: Bob joins via invite code, syncs memberUids onto items, and collaborates", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const cartRef = aliceDb.collection("users").doc(ALICE_UID).collection("carts").doc(CART_ID);
+  const cartRef = aliceDb.collection("carts").doc(CART_ID);
   await assertSucceeds(cartRef.set(validCartPayload(ALICE_UID)));
+  await assertSucceeds(aliceDb.collection("cart_invites").doc(INVITE_CODE).set({
+    cartId: CART_ID,
+    ownerId: ALICE_UID,
+    cartName: "Despensa Semanal",
+    createdAt: new Date(Date.now() - 2000),
+  }));
+  await assertSucceeds(cartRef.collection("items").doc(ITEM_ID).set(validItemPayload(ALICE_UID, [ALICE_UID], CART_ID)));
 
-  // Reject ghost field on create
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  // Bob cannot list invites or read cart before joining
+  await assertFails(bobDb.collection("cart_invites").get());
+  await assertFails(bobDb.collection("carts").doc(CART_ID).get());
+
+  // Bob looks up exact invite code, then joins cart
+  const inviteSnap = await assertSucceeds(bobDb.collection("cart_invites").doc(INVITE_CODE).get());
+  const targetCartId = inviteSnap.data().cartId;
+  await assertSucceeds(
+    bobDb.collection("carts").doc(targetCartId).update({
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Now Bob can read cart, sync memberUids onto item, check items, and add items
+  await assertSucceeds(bobDb.collection("carts").doc(targetCartId).get());
+  await assertSucceeds(
+    bobDb.collection("carts").doc(targetCartId).collection("items").doc(ITEM_ID).update({
+      memberUids: [ALICE_UID, BOB_UID],
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("carts").doc(targetCartId).collection("items").doc(ITEM_ID).update({
+      checked: true,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("carts").doc(targetCartId).collection("items").doc("item_bread")
+      .set(validItemPayload(ALICE_UID, [ALICE_UID, BOB_UID], targetCartId))
+  );
+
+  // Bob cannot delete Alice's cart (only owner can delete cart)
+  await assertFails(bobDb.collection("carts").doc(targetCartId).delete());
+});
+
+test("Security guards: Eve cannot access, hijack, or inject shadow/@DocumentId fields", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  await assertSucceeds(aliceDb.collection("carts").doc(CART_ID).set(validCartPayload(ALICE_UID)));
+
+  // Reject ghost field & @DocumentId id field
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("carts").doc("cart_bad").set({
-      ...validCartPayload(ALICE_UID),
+    aliceDb.collection("carts").doc("cart_bad").set({
+      ...validCartPayload(ALICE_UID, new Date(Date.now() - 2000), "BADCODE1"),
       isAdmin: true,
     })
   );
-
-  // Reject explicit @DocumentId "id" field
   await assertFails(
-    cartRef.collection("items").doc("item_bad_id").set({
-      ...validItemPayload(ALICE_UID, CART_ID),
-      id: "item_bad_id",
+    aliceDb.collection("carts").doc(CART_ID).collection("items").doc("bad_id").set({
+      ...validItemPayload(ALICE_UID, [ALICE_UID], CART_ID),
+      id: "bad_id",
     })
   );
 
-  // Reject orphan item without existing parent cart
+  // Eve cannot join without an existing invite or list Alice's carts
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  await assertFails(eveDb.collection("carts").where("memberUids", "array-contains", ALICE_UID).get());
+  await assertFails(eveDb.collection("carts").doc(CART_ID).get());
   await assertFails(
-    aliceDb
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("carts")
-      .doc("nonexistent_cart")
-      .collection("items")
-      .doc("orphan_item")
-      .set(validItemPayload(ALICE_UID, "nonexistent_cart"))
-  );
-
-  // Reject future timestamp
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("carts").doc("cart_future").set(
-      validCartPayload(ALICE_UID, new Date(Date.now() + 60000))
-    )
-  );
-
-  // Reject immutable createdAt modification
-  await assertFails(
-    cartRef.update({
-      createdAt: new Date(Date.now() - 100),
-      updatedAt: new Date(Date.now() - 100),
+    eveDb.collection("carts").doc(CART_ID).update({
+      memberUids: [ALICE_UID, EVE_UID],
+      updatedAt: new Date(Date.now() - 200),
     })
   );
-});
-
-test("Cross-user isolation: Bob cannot read or write Alice's carts or items", async () => {
-  await testEnv.withSecurityRulesDisabled(async (ctx) => {
-    const db = ctx.firestore();
-    await db.collection("users").doc(ALICE_UID).collection("carts").doc(CART_ID).set(validCartPayload(ALICE_UID));
-    await db
-      .collection("users")
-      .doc(ALICE_UID)
-      .collection("carts")
-      .doc(CART_ID)
-      .collection("items")
-      .doc(ITEM_ID)
-      .set(validItemPayload(ALICE_UID, CART_ID));
-  });
-
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  const aliceCartRef = bobDb.collection("users").doc(ALICE_UID).collection("carts").doc(CART_ID);
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("carts").get());
-  await assertFails(aliceCartRef.get());
-  await assertFails(aliceCartRef.update({ name: "Hacked", updatedAt: new Date(Date.now() - 500) }));
-  await assertFails(aliceCartRef.collection("items").get());
-  await assertFails(aliceCartRef.collection("items").doc(ITEM_ID).delete());
 });

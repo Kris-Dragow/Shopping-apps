@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +25,7 @@ import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.LocalOffer
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -28,6 +33,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,11 +43,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.CatalogData
 import com.example.data.ComparisonEngine
+import com.example.data.PriceAlertNotifier
 import com.example.model.CartComparisonSummary
 import com.example.model.CatalogProduct
 import com.example.model.DealType
@@ -57,12 +65,33 @@ fun DealsTabScreen(
     alerts: List<SmartDealAlert>,
     summary: CartComparisonSummary,
     ttsState: TtsPlaybackState,
+    priceAlertsEnabled: Boolean,
+    onTogglePriceAlerts: (Boolean) -> Unit,
     onSwapAlternative: (String) -> Unit,
     onAddBugProduct: (CatalogProduct) -> Unit,
     onSpeakDeals: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val neo = LocalNeoColors.current
     var selectedFilter by remember { mutableStateOf<DealType?>(null) }
+    var permissionDeniedNote by remember { mutableStateOf(false) }
+
+    val topBug = remember(alerts) { alerts.firstOrNull { it.type == DealType.PRICE_BUG } }
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            permissionDeniedNote = false
+            onTogglePriceAlerts(true)
+            val title = topBug?.title ?: "Alertas NeoCart activadas"
+            val body = topBug?.subtitle ?: "Te avisaremos al detectar bajadas de precio o bugs en 7 tiendas."
+            PriceAlertNotifier.sendPriceDropAlert(context, title, body)
+        } else {
+            permissionDeniedNote = true
+            onTogglePriceAlerts(false)
+        }
+    }
 
     val filteredAlerts = remember(alerts, selectedFilter) {
         if (selectedFilter == null) alerts else alerts.filter { it.type == selectedFilter }
@@ -76,7 +105,7 @@ fun DealsTabScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Radar Summary Card
+        // 1. Radar Summary Card + Local Price Drop Alerts Toggle
         item {
             NeonHudCard(
                 glowColor = if (bugCount > 0) neo.neonRed else neo.neonBlue,
@@ -121,11 +150,74 @@ fun DealsTabScreen(
                         }
                     }
 
+                    // Price-drop notification toggle
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = neo.hudCard,
+                        border = BorderStroke(1.dp, neo.hudBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = if (priceAlertsEnabled) neo.neonGreen else neo.neonBlue,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column {
+                                    Text(
+                                        text = "Alertas de bajada y bugs",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                    Text(
+                                        text = if (permissionDeniedNote) {
+                                            "Permiso de notificaciones denegado"
+                                        } else if (priceAlertsEnabled) {
+                                            "Notificación local activa en este dispositivo"
+                                        } else {
+                                            "Recibe aviso cuando detectemos un bug"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (permissionDeniedNote) neo.neonRed else neo.hudMutedText
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = priceAlertsEnabled,
+                                onCheckedChange = { enable ->
+                                    if (!enable) {
+                                        onTogglePriceAlerts(false)
+                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        !PriceAlertNotifier.hasNotificationPermission(context)
+                                    ) {
+                                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        permissionDeniedNote = false
+                                        onTogglePriceAlerts(true)
+                                        val title = topBug?.title ?: "Alertas NeoCart activadas"
+                                        val body = topBug?.subtitle ?: "Te avisaremos al detectar bajadas de precio o bugs en 7 tiendas."
+                                        PriceAlertNotifier.sendPriceDropAlert(context, title, body)
+                                    }
+                                },
+                                modifier = Modifier.testTag("price_alerts_switch")
+                            )
+                        }
+                    }
+
                     val spokenDigest = remember(alerts) {
                         val bugs = alerts.filter { it.type == DealType.PRICE_BUG }.take(2)
                         val alts = alerts.filter { it.type == DealType.CHEAPER_ALT }.take(2)
                         buildString {
-                            append("Radar de ofertas y bugs de NeoCart. ")
+                            append("Radar de ofertas y bugs de NeoCart en 7 supermercados. ")
                             if (bugs.isNotEmpty()) {
                                 bugs.forEach { append("Alerta en ${it.store.displayName}: ${it.title}. ${it.subtitle}. ") }
                             }
@@ -133,7 +225,7 @@ fun DealsTabScreen(
                                 alts.forEach { append("Alternativa más barata: ${it.title}, ahorras ${ComparisonEngine.formatMxn(it.savingsAmount)}. ") }
                             }
                             if (bugs.isEmpty() && alts.isEmpty()) {
-                                append("Revisa nuestros tips semanales para Alsuper, Walmart, Chedraui y Soriana.")
+                                append("Revisa nuestros tips semanales para Alsuper, Walmart, Chedraui, Soriana, HEB, Costco y Bodega Aurrera.")
                             }
                         }
                     }
