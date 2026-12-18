@@ -51,6 +51,12 @@ class MainViewModel(
 ) : ViewModel() {
 
     private val _selectedCartId = MutableStateFlow<String?>(null)
+    private val _cartsLimit = MutableStateFlow(CartRepository.CARTS_PAGE_SIZE)
+    private val _itemsLimit = MutableStateFlow(CartRepository.ITEMS_PAGE_SIZE)
+    private var starterCartBootstrapped = false
+
+    val cartsLimit: StateFlow<Long> = _cartsLimit.asStateFlow()
+    val itemsLimit: StateFlow<Long> = _itemsLimit.asStateFlow()
 
     private val _feedbackMessages = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val feedbackMessages: SharedFlow<String> = _feedbackMessages.asSharedFlow()
@@ -58,21 +64,37 @@ class MainViewModel(
     val ttsState: StateFlow<TtsPlaybackState> = ttsPlayer.playbackState
 
     val cartsState: StateFlow<UiState<List<ShoppingCartDoc>>> =
-        repository.observeCarts(currentUserId)
-            .map<List<ShoppingCartDoc>, UiState<List<ShoppingCartDoc>>> { carts ->
-                if (carts.isNotEmpty() && (_selectedCartId.value == null || carts.none { it.id == _selectedCartId.value })) {
-                    _selectedCartId.value = carts.first().id
-                }
-                UiState.Success(carts)
-            }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) throw error
-                val rootError = firestoreError ?: error
-                Log.w(TAG, "Error observing carts", rootError)
-                emit(UiState.Error(rootError.localizedMessage ?: "Error al cargar tus carritos."))
+        _cartsLimit
+            .flatMapLatest { limit ->
+                repository.observeCarts(currentUserId, limit)
+                    .map<List<ShoppingCartDoc>, UiState<List<ShoppingCartDoc>>> { carts ->
+                        if (carts.isEmpty() && !starterCartBootstrapped) {
+                            starterCartBootstrapped = true
+                            viewModelScope.launch {
+                                repository.ensureStarterCartIfEmpty(currentUserId)
+                                    .onSuccess { starterId ->
+                                        if (!starterId.isNullOrBlank() && _selectedCartId.value == null) {
+                                            _selectedCartId.value = starterId
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        _feedbackMessages.tryEmit(err.localizedMessage ?: "No se pudo inicializar tu carrito.")
+                                    }
+                            }
+                        } else if (carts.isNotEmpty() && (_selectedCartId.value == null || carts.none { it.id == _selectedCartId.value })) {
+                            _selectedCartId.value = carts.first().id
+                        }
+                        UiState.Success(carts)
+                    }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        val rootError = firestoreError ?: error
+                        Log.w(TAG, "Error observing carts", rootError)
+                        emit(UiState.Error(rootError.localizedMessage ?: "Error al cargar tus carritos."))
+                    }
             }
             .stateIn(
                 scope = viewModelScope,
@@ -90,12 +112,12 @@ class MainViewModel(
     )
 
     val itemsState: StateFlow<UiState<List<CartItemDoc>>> =
-        activeCart
-            .flatMapLatest { cart ->
+        combine(activeCart, _itemsLimit) { cart, limit -> cart to limit }
+            .flatMapLatest { (cart, limit) ->
                 if (cart == null || cart.id.isBlank()) {
                     flowOf<UiState<List<CartItemDoc>>>(UiState.Success(emptyList()))
                 } else {
-                    repository.observeCartItems(currentUserId, cart.id)
+                    repository.observeCartItems(currentUserId, cart.id, limit)
                         .map<List<CartItemDoc>, UiState<List<CartItemDoc>>> { items ->
                             if (items.any { it.memberUids != cart.memberUids }) {
                                 viewModelScope.launch {
@@ -120,6 +142,24 @@ class MainViewModel(
                 started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
                 initialValue = UiState.Loading
             )
+
+    val hasMoreCarts: StateFlow<Boolean> = combine(cartsState, _cartsLimit) { state, limit ->
+        val list = (state as? UiState.Success)?.data.orEmpty()
+        list.size >= limit
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = false
+    )
+
+    val hasMoreItems: StateFlow<Boolean> = combine(itemsState, _itemsLimit) { state, limit ->
+        val list = (state as? UiState.Success)?.data.orEmpty()
+        list.size >= limit
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = false
+    )
 
     val comparisonSummary: StateFlow<CartComparisonSummary> = itemsState
         .map { state ->
@@ -166,27 +206,26 @@ class MainViewModel(
     private val _priceAlertsEnabled = MutableStateFlow(false)
     val priceAlertsEnabled: StateFlow<Boolean> = _priceAlertsEnabled.asStateFlow()
 
-    init {
-        viewModelScope.launch {
-            val res = repository.ensureStarterCartIfEmpty(currentUserId)
-            res.onSuccess { starterId ->
-                if (!starterId.isNullOrBlank() && _selectedCartId.value == null) {
-                    _selectedCartId.value = starterId
-                }
-            }.onFailure { err ->
-                _feedbackMessages.tryEmit(err.localizedMessage ?: "No se pudo inicializar tu carrito.")
-            }
-        }
-    }
+    fun getCurrentUserId(): String = currentUserId
 
     fun selectCart(cartId: String) {
+        _itemsLimit.value = CartRepository.ITEMS_PAGE_SIZE
         _selectedCartId.value = cartId
+    }
+
+    fun loadMoreCarts() {
+        _cartsLimit.value = (_cartsLimit.value + CartRepository.CARTS_PAGE_SIZE).coerceAtMost(200L)
+    }
+
+    fun loadMoreItems() {
+        _itemsLimit.value = (_itemsLimit.value + CartRepository.ITEMS_PAGE_SIZE).coerceAtMost(300L)
     }
 
     fun createCart(name: String, budgetLimit: Double) {
         viewModelScope.launch {
             val result = repository.createCart(currentUserId, name, budgetLimit)
             result.onSuccess { newId ->
+                _itemsLimit.value = CartRepository.ITEMS_PAGE_SIZE
                 _selectedCartId.value = newId
                 _feedbackMessages.tryEmit("Carrito '$name' creado y listo para compartir.")
             }.onFailure { err ->
@@ -199,12 +238,38 @@ class MainViewModel(
         viewModelScope.launch {
             repository.joinCartByInviteCode(currentUserId, code)
                 .onSuccess { joinedCartId ->
+                    _itemsLimit.value = CartRepository.ITEMS_PAGE_SIZE
                     _selectedCartId.value = joinedCartId
                     _feedbackMessages.tryEmit("Te uniste al carrito familiar.")
                 }
                 .onFailure { err ->
                     _feedbackMessages.tryEmit(err.localizedMessage ?: "No se pudo unir con ese código.")
                 }
+        }
+    }
+
+    fun leaveOrDeleteActiveCart() {
+        val cart = activeCart.value ?: return
+        viewModelScope.launch {
+            if (cart.ownerId == currentUserId) {
+                repository.deleteCart(currentUserId, cart)
+                    .onSuccess {
+                        _selectedCartId.value = null
+                        _feedbackMessages.tryEmit("Carrito '${cart.name}' eliminado.")
+                    }
+                    .onFailure { err ->
+                        _feedbackMessages.tryEmit(err.localizedMessage ?: "No se pudo eliminar el carrito.")
+                    }
+            } else {
+                repository.leaveSharedCart(currentUserId, cart)
+                    .onSuccess {
+                        _selectedCartId.value = null
+                        _feedbackMessages.tryEmit("Saliste del carrito '${cart.name}'.")
+                    }
+                    .onFailure { err ->
+                        _feedbackMessages.tryEmit(err.localizedMessage ?: "No se pudo salir del carrito.")
+                    }
+            }
         }
     }
 
@@ -262,15 +327,16 @@ class MainViewModel(
 
     fun addAllScannedProducts(products: List<CatalogProduct>) {
         val cart = activeCart.value ?: return
-        val currentItems = (itemsState.value as? UiState.Success)?.data.orEmpty().toMutableList()
+        val currentItems = (itemsState.value as? UiState.Success)?.data.orEmpty()
         viewModelScope.launch {
-            var added = 0
-            products.forEach { prod ->
-                val res = repository.addProductToCart(currentUserId, cart, prod, currentItems)
-                if (res.isSuccess) added++
-            }
-            _lastReceiptScan.value = null
-            _feedbackMessages.tryEmit("$added productos del ticket agregados al carrito.")
+            repository.addProductsBatch(currentUserId, cart, products, currentItems)
+                .onSuccess { added ->
+                    _lastReceiptScan.value = null
+                    _feedbackMessages.tryEmit("$added productos del ticket agregados en lote al carrito.")
+                }
+                .onFailure { err ->
+                    _feedbackMessages.tryEmit(err.localizedMessage ?: "No se pudieron agregar los productos.")
+                }
         }
     }
 

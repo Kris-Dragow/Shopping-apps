@@ -14,6 +14,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +36,12 @@ class CartRepository(
         )
     )
 
+    companion object {
+        const val CARTS_PAGE_SIZE = 15L
+        const val ITEMS_PAGE_SIZE = 30L
+        private const val MAX_BATCH_OPS = 450
+    }
+
     private val inviteRandom = SecureRandom()
     private val inviteAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
@@ -49,19 +56,22 @@ class CartRepository(
             ?: throw IllegalStateException("Debes iniciar sesión con Google para acceder a tus carritos.")
     }
 
-    fun observeCarts(userId: String): Flow<List<ShoppingCartDoc>> = flow {
+    fun observeCarts(userId: String, pageSize: Long = CARTS_PAGE_SIZE): Flow<List<ShoppingCartDoc>> = flow {
         val uid = requireUserId()
         check(uid == userId) { "Sesión cambiada; rechazando lectura de otro usuario." }
+        val safeLimit = pageSize.coerceIn(1L, 200L)
         val path = "carts"
         emitAll(
             db.collection("carts")
                 .whereArrayContains("memberUids", uid)
+                .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .limit(safeLimit)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
                         ShoppingCartDoc::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                    )
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -77,22 +87,31 @@ class CartRepository(
         )
     }
 
-    fun observeCartItems(userId: String, cartId: String): Flow<List<CartItemDoc>> = flow {
+    fun observeCartItems(
+        userId: String,
+        cartId: String,
+        pageSize: Long = ITEMS_PAGE_SIZE
+    ): Flow<List<CartItemDoc>> = flow {
         val uid = requireUserId()
         check(uid == userId) { "Sesión cambiada; rechazando lectura de otro usuario." }
         require(cartId.isNotBlank()) { "El ID del carrito no puede estar vacío." }
+        val safeLimit = pageSize.coerceIn(1L, 300L)
         val path = "carts/$cartId/items"
         emitAll(
             db.collection("carts")
                 .document(cartId)
                 .collection("items")
                 .whereArrayContains("memberUids", uid)
+                .orderBy("checked", Query.Direction.ASCENDING)
+                .orderBy("category", Query.Direction.ASCENDING)
+                .orderBy("name", Query.Direction.ASCENDING)
+                .limit(safeLimit)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
                         CartItemDoc::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedWith(compareBy<CartItemDoc> { it.checked }.thenBy { it.category }.thenBy { it.name })
+                    )
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -249,6 +268,69 @@ class CartRepository(
         }
     }
 
+    suspend fun leaveSharedCart(userId: String, cart: ShoppingCartDoc): Result<Unit> {
+        val docPath = "carts/${cart.id}"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(cart.id.isNotBlank())
+            require(uid != cart.ownerId) { "El creador no puede abandonar su carrito; puedes eliminarlo." }
+            db.collection("carts").document(cart.id)
+                .update(
+                    mapOf(
+                        "memberUids" to FieldValue.arrayRemove(uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCart(userId: String, cart: ShoppingCartDoc): Result<Unit> {
+        val docPath = "carts/${cart.id}"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(cart.id.isNotBlank())
+            require(uid == cart.ownerId) { "Solo el creador del carrito puede eliminarlo." }
+
+            val cartRef = db.collection("carts").document(cart.id)
+            val itemsCol = cartRef.collection("items")
+
+            // Bounded chunked deletion keeps reads and WriteBatch sizes within Firestore limits
+            while (true) {
+                val snap = itemsCol
+                    .whereArrayContains("memberUids", uid)
+                    .limit(MAX_BATCH_OPS.toLong())
+                    .get()
+                    .await()
+                if (snap.isEmpty) break
+                val batch = db.batch()
+                snap.documents.forEach { doc -> batch.delete(doc.reference) }
+                batch.commit().await()
+                if (snap.size() < MAX_BATCH_OPS) break
+            }
+
+            val finalBatch = db.batch()
+            if (cart.inviteCode.isNotBlank()) {
+                finalBatch.delete(db.collection("cart_invites").document(cart.inviteCode))
+            }
+            finalBatch.delete(cartRef)
+            finalBatch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun syncMemberUidsToItems(cart: ShoppingCartDoc, items: List<CartItemDoc>) {
         if (cart.id.isBlank() || cart.memberUids.isEmpty()) return
         val uid = auth.currentUser?.uid ?: return
@@ -258,18 +340,20 @@ class CartRepository(
         if (outdated.isEmpty()) return
 
         try {
-            val batch = db.batch()
-            outdated.forEach { item ->
-                val ref = db.collection("carts").document(cart.id).collection("items").document(item.id)
-                batch.update(
-                    ref,
-                    mapOf(
-                        "memberUids" to cart.memberUids,
-                        "updatedAt" to FieldValue.serverTimestamp()
+            val itemsCol = db.collection("carts").document(cart.id).collection("items")
+            outdated.chunked(MAX_BATCH_OPS).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { item ->
+                    batch.update(
+                        itemsCol.document(item.id),
+                        mapOf(
+                            "memberUids" to cart.memberUids,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                )
+                }
+                batch.commit().await()
             }
-            batch.commit().await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -314,32 +398,79 @@ class CartRepository(
         cart: ShoppingCartDoc,
         product: CatalogProduct,
         existingItems: List<CartItemDoc>
-    ): Result<Unit> {
-        val existingMatch = existingItems.firstOrNull {
-            it.productId == product.productId ||
-                (product.barcode.isNotBlank() && it.barcode == product.barcode) ||
-                it.name.equals(product.name, ignoreCase = true)
-        }
-        if (existingMatch != null) {
-            val nextQty = (existingMatch.quantity + 1L).coerceAtMost(99L)
-            return updateItemQuantity(userId, cart.id, existingMatch.id, nextQty)
-        }
+    ): Result<Unit> = addProductsBatch(userId, cart, listOf(product), existingItems).map { }
 
-        var docPath = "carts/${cart.id}/items"
+    suspend fun addProductsBatch(
+        userId: String,
+        cart: ShoppingCartDoc,
+        products: List<CatalogProduct>,
+        existingItems: List<CartItemDoc>
+    ): Result<Int> {
+        if (products.isEmpty()) return Result.success(0)
+        val cartPath = "carts/${cart.id}/items"
         return try {
             val uid = requireUserId()
             check(uid == userId)
             require(cart.id.isNotBlank())
             val ownerId = cart.ownerId.ifBlank { uid }
             val members = cart.memberUids.ifEmpty { listOf(ownerId) }
-            val itemRef = db.collection("carts").document(cart.id).collection("items").document()
-            docPath = itemRef.path
-            itemRef.set(buildItemCreatePayload(ownerId, members, cart.id, product, quantity = 1L)).await()
-            Result.success(Unit)
+            val cartRef = db.collection("carts").document(cart.id)
+            val itemsCol = cartRef.collection("items")
+
+            val incrementTargets = linkedMapOf<String, Long>()
+            val newPayloads = linkedMapOf<String, Pair<CatalogProduct, Long>>()
+
+            products.forEach { prod ->
+                val existing = existingItems.firstOrNull {
+                    it.productId == prod.productId ||
+                        (prod.barcode.isNotBlank() && it.barcode == prod.barcode) ||
+                        it.name.equals(prod.name, ignoreCase = true)
+                }
+                if (existing != null) {
+                    val base = incrementTargets[existing.id] ?: existing.quantity
+                    incrementTargets[existing.id] = (base + 1L).coerceAtMost(99L)
+                } else {
+                    val key = prod.productId.ifBlank { prod.name.lowercase() }
+                    val prev = newPayloads[key]
+                    val nextQty = ((prev?.second ?: 0L) + 1L).coerceAtMost(99L)
+                    newPayloads[key] = prod to nextQty
+                }
+            }
+
+            val ops = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
+            incrementTargets.forEach { (itemId, qty) ->
+                ops.add { batch ->
+                    batch.update(
+                        itemsCol.document(itemId),
+                        mapOf(
+                            "quantity" to qty,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+            newPayloads.values.forEach { (prod, qty) ->
+                val ref = itemsCol.document()
+                val payload = buildItemCreatePayload(ownerId, members, cart.id, prod, qty)
+                ops.add { batch -> batch.set(ref, payload) }
+            }
+
+            if (ops.isEmpty()) return Result.success(0)
+
+            val chunks = ops.chunked(MAX_BATCH_OPS - 1)
+            chunks.forEachIndexed { idx, chunk ->
+                val batch = db.batch()
+                chunk.forEach { applyOp -> applyOp(batch) }
+                if (idx == chunks.lastIndex) {
+                    batch.update(cartRef, mapOf("updatedAt" to FieldValue.serverTimestamp()))
+                }
+                batch.commit().await()
+            }
+            Result.success(products.size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
+            handleFirestoreError(e, OperationType.WRITE, cartPath)
             Result.failure(e)
         }
     }
@@ -461,9 +592,11 @@ class CartRepository(
             val uid = requireUserId()
             check(uid == userId)
             require(cartId.isNotBlank() && itemId.isNotBlank())
-            db.collection("carts").document(cartId).collection("items").document(itemId)
-                .delete()
-                .await()
+            val cartRef = db.collection("carts").document(cartId)
+            val batch = db.batch()
+            batch.delete(cartRef.collection("items").document(itemId))
+            batch.update(cartRef, mapOf("updatedAt" to FieldValue.serverTimestamp()))
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

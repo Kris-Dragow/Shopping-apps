@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
@@ -111,15 +113,21 @@ enum class CartSortOption(val label: String) {
 fun CartTabScreen(
     cartsState: UiState<List<ShoppingCartDoc>>,
     activeCart: ShoppingCartDoc?,
+    currentUserId: String,
     itemsState: UiState<List<CartItemDoc>>,
     summary: CartComparisonSummary,
     ttsState: TtsPlaybackState,
+    hasMoreCarts: Boolean,
+    hasMoreItems: Boolean,
     isScanningReceipt: Boolean,
     lastReceiptScan: ReceiptScanResult?,
     onSelectCart: (String) -> Unit,
     onCreateCart: (String, Double) -> Unit,
     onJoinCartByCode: (String) -> Unit,
     onUpdateCartSettings: (String, Double, StoreStrategy) -> Unit,
+    onLeaveOrDeleteCart: () -> Unit,
+    onLoadMoreCarts: () -> Unit,
+    onLoadMoreItems: () -> Unit,
     onAddProduct: (CatalogProduct) -> Unit,
     onBarcodeScannedAdd: (String) -> CatalogProduct,
     onAnalyzeReceiptBitmap: (Bitmap) -> Unit,
@@ -248,6 +256,24 @@ fun CartTabScreen(
                             style = MaterialTheme.typography.labelLarge,
                             color = neo.neonBlue
                         )
+                    }
+
+                    if (hasMoreCarts) {
+                        OutlinedButton(
+                            onClick = onLoadMoreCarts,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, neo.hudBorder),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("load_more_carts_button")
+                        ) {
+                            Text(
+                                text = "Más carritos",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }
@@ -576,6 +602,25 @@ fun CartTabScreen(
                                 onDelete = { onDeleteItem(item.id) }
                             )
                         }
+                        if (hasMoreItems) {
+                            item {
+                                OutlinedButton(
+                                    onClick = onLoadMoreItems,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, neo.neonBlue.copy(alpha = 0.65f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("load_more_items_button")
+                                ) {
+                                    Text(
+                                        text = "Cargar más artículos",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = neo.neonBlue
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -656,12 +701,19 @@ fun CartTabScreen(
     }
 
     if (showEditCartDialog && activeCart != null) {
+        val isOwner = activeCart.ownerId == currentUserId
         CartSettingsDialog(
             title = "Ajustes del carrito",
             initialName = activeCart.name,
             initialBudget = activeCart.budgetLimit.toInt().toString(),
             initialStrategy = StoreStrategy.fromKey(activeCart.preferredStore),
             showStrategy = true,
+            destructiveLabel = if (isOwner) "Eliminar carrito" else "Salir del carrito",
+            isOwnerAction = isOwner,
+            onDestructiveAction = {
+                showEditCartDialog = false
+                onLeaveOrDeleteCart()
+            },
             onDismiss = { showEditCartDialog = false },
             onConfirm = { name, budget, strategy ->
                 onUpdateCartSettings(name, budget, strategy)
@@ -1163,9 +1215,13 @@ private fun CartSettingsDialog(
     initialBudget: String,
     initialStrategy: StoreStrategy,
     showStrategy: Boolean,
+    destructiveLabel: String? = null,
+    isOwnerAction: Boolean = false,
+    onDestructiveAction: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (String, Double, StoreStrategy) -> Unit
 ) {
+    val neo = LocalNeoColors.current
     var name by remember { mutableStateOf(initialName) }
     var budgetText by remember { mutableStateOf(initialBudget) }
     var strategy by remember { mutableStateOf(initialStrategy) }
@@ -1205,6 +1261,30 @@ private fun CartSettingsDialog(
                                 label = { Text(st.label) }
                             )
                         }
+                    }
+                }
+                if (destructiveLabel != null && onDestructiveAction != null) {
+                    OutlinedButton(
+                        onClick = onDestructiveAction,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, neo.neonRed.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("leave_or_delete_cart_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isOwnerAction) Icons.Filled.DeleteOutline else Icons.AutoMirrored.Filled.ExitToApp,
+                            contentDescription = null,
+                            tint = neo.neonRed,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = destructiveLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = neo.neonRed
+                        )
                     }
                 }
             }

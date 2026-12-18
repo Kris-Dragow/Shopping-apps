@@ -2,7 +2,8 @@
   "firestore": [
     {
       "database": "ai-studio-android-neocart-964705c4-de95-451f-9173-5a6496398d88",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
     }
   ],
   "emulators": {

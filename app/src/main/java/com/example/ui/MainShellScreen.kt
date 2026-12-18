@@ -125,6 +125,8 @@ fun MainShellScreen(
     val lastReceiptScan by viewModel.lastReceiptScan.collectAsStateWithLifecycle()
     val priceAlertsEnabled by viewModel.priceAlertsEnabled.collectAsStateWithLifecycle()
     val ttsState by viewModel.ttsState.collectAsStateWithLifecycle()
+    val hasMoreCarts by viewModel.hasMoreCarts.collectAsStateWithLifecycle()
+    val hasMoreItems by viewModel.hasMoreItems.collectAsStateWithLifecycle()
 
     val cartItems = (itemsState as? UiState.Success)?.data.orEmpty()
     val bugCount = smartAlerts.count { it.type == DealType.PRICE_BUG }
@@ -340,15 +342,21 @@ fun MainShellScreen(
                                     NeoTab.CART -> CartTabScreen(
                                         cartsState = cartsState,
                                         activeCart = activeCart,
+                                        currentUserId = viewModel.getCurrentUserId(),
                                         itemsState = itemsState,
                                         summary = summary,
                                         ttsState = ttsState,
+                                        hasMoreCarts = hasMoreCarts,
+                                        hasMoreItems = hasMoreItems,
                                         isScanningReceipt = isScanningReceipt,
                                         lastReceiptScan = lastReceiptScan,
                                         onSelectCart = viewModel::selectCart,
                                         onCreateCart = viewModel::createCart,
                                         onJoinCartByCode = viewModel::joinCartByInviteCode,
                                         onUpdateCartSettings = viewModel::updateCartBudgetAndName,
+                                        onLeaveOrDeleteCart = viewModel::leaveOrDeleteActiveCart,
+                                        onLoadMoreCarts = viewModel::loadMoreCarts,
+                                        onLoadMoreItems = viewModel::loadMoreItems,
                                         onAddProduct = viewModel::addCatalogProduct,
                                         onBarcodeScannedAdd = viewModel::addScannedBarcode,
                                         onAnalyzeReceiptBitmap = viewModel::analyzeReceiptBitmap,

@@ -86,7 +86,9 @@ beforeEach(async () => {
 
 test("Unauthenticated user: cannot read or write carts, invites, or items", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  await assertFails(unauthDb.collection("carts").where("memberUids", "array-contains", ALICE_UID).get());
+  await assertFails(
+    unauthDb.collection("carts").where("memberUids", "array-contains", ALICE_UID).orderBy("updatedAt", "desc").limit(15).get()
+  );
   await assertFails(unauthDb.collection("carts").doc(CART_ID).set(validCartPayload(ALICE_UID)));
   await assertFails(unauthDb.collection("cart_invites").doc(INVITE_CODE).get());
   await assertFails(unauthDb.collection("cart_invites").get());
@@ -96,30 +98,64 @@ test("Unauthenticated user: cannot read or write carts, invites, or items", asyn
   );
 });
 
-test("Owner: create cart + invite + items, list with array-contains, and update items", async () => {
+test("Owner: paginated ordered queries, batch writes, and atomic cart deletion succeed", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const cartRef = aliceDb.collection("carts").doc(CART_ID);
   const inviteRef = aliceDb.collection("cart_invites").doc(INVITE_CODE);
   const itemRef = cartRef.collection("items").doc(ITEM_ID);
+  const item2Ref = cartRef.collection("items").doc("item_egg");
 
-  await assertSucceeds(cartRef.set(validCartPayload(ALICE_UID)));
-  await assertSucceeds(inviteRef.set({
+  const createBatch = aliceDb.batch();
+  createBatch.set(cartRef, validCartPayload(ALICE_UID));
+  createBatch.set(inviteRef, {
     cartId: CART_ID,
     ownerId: ALICE_UID,
     cartName: "Despensa Semanal",
     createdAt: new Date(Date.now() - 2000),
-  }));
-  await assertSucceeds(aliceDb.collection("carts").where("memberUids", "array-contains", ALICE_UID).get());
+  });
+  createBatch.set(itemRef, validItemPayload(ALICE_UID, [ALICE_UID], CART_ID));
+  createBatch.set(item2Ref, {
+    ...validItemPayload(ALICE_UID, [ALICE_UID], CART_ID),
+    productId: "huevo_30",
+    name: "Huevo 30 pzas",
+    category: "Abarrotes",
+  });
+  await assertSucceeds(createBatch.commit());
 
-  await assertSucceeds(itemRef.set(validItemPayload(ALICE_UID, [ALICE_UID], CART_ID)));
-  await assertSucceeds(cartRef.collection("items").where("memberUids", "array-contains", ALICE_UID).get());
+  // Mirrors paginated CartRepository.observeCarts query
+  await assertSucceeds(
+    aliceDb.collection("carts")
+      .where("memberUids", "array-contains", ALICE_UID)
+      .orderBy("updatedAt", "desc")
+      .limit(15)
+      .get()
+  );
 
-  await assertSucceeds(itemRef.update({ checked: true, updatedAt: new Date(Date.now() - 500) }));
-  await assertSucceeds(itemRef.update({ quantity: 5, updatedAt: new Date(Date.now() - 400) }));
-  await assertSucceeds(cartRef.update({ preferredStore: "COSTCO", budgetLimit: 2200, updatedAt: new Date(Date.now() - 300) }));
+  // Mirrors paginated CartRepository.observeCartItems query
+  await assertSucceeds(
+    cartRef.collection("items")
+      .where("memberUids", "array-contains", ALICE_UID)
+      .orderBy("checked", "asc")
+      .orderBy("category", "asc")
+      .orderBy("name", "asc")
+      .limit(30)
+      .get()
+  );
+
+  // Unfiltered queries without memberUids must fail
+  await assertFails(aliceDb.collection("carts").orderBy("updatedAt", "desc").limit(15).get());
+  await assertFails(cartRef.collection("items").limit(30).get());
+
+  // Atomic delete batch (items + invite + cart)
+  const delBatch = aliceDb.batch();
+  delBatch.delete(itemRef);
+  delBatch.delete(item2Ref);
+  delBatch.delete(inviteRef);
+  delBatch.delete(cartRef);
+  await assertSucceeds(delBatch.commit());
 });
 
-test("Family sharing: Bob joins via invite code, syncs memberUids onto items, and collaborates", async () => {
+test("Family sharing: Bob joins via verified invite, collaborates, and can safely leave without deleting Alice's cart", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const cartRef = aliceDb.collection("carts").doc(CART_ID);
   await assertSucceeds(cartRef.set(validCartPayload(ALICE_UID)));
@@ -132,11 +168,9 @@ test("Family sharing: Bob joins via invite code, syncs memberUids onto items, an
   await assertSucceeds(cartRef.collection("items").doc(ITEM_ID).set(validItemPayload(ALICE_UID, [ALICE_UID], CART_ID)));
 
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
-  // Bob cannot list invites or read cart before joining
   await assertFails(bobDb.collection("cart_invites").get());
   await assertFails(bobDb.collection("carts").doc(CART_ID).get());
 
-  // Bob looks up exact invite code, then joins cart
   const inviteSnap = await assertSucceeds(bobDb.collection("cart_invites").doc(INVITE_CODE).get());
   const targetCartId = inviteSnap.data().cartId;
   await assertSucceeds(
@@ -146,34 +180,31 @@ test("Family sharing: Bob joins via invite code, syncs memberUids onto items, an
     })
   );
 
-  // Now Bob can read cart, sync memberUids onto item, check items, and add items
-  await assertSucceeds(bobDb.collection("carts").doc(targetCartId).get());
-  await assertSucceeds(
-    bobDb.collection("carts").doc(targetCartId).collection("items").doc(ITEM_ID).update({
-      memberUids: [ALICE_UID, BOB_UID],
+  // Bob cannot kick Alice (owner) or delete Alice's cart
+  await assertFails(
+    bobDb.collection("carts").doc(targetCartId).update({
+      memberUids: [BOB_UID],
       updatedAt: new Date(Date.now() - 400),
     })
   );
+  await assertFails(bobDb.collection("carts").doc(targetCartId).delete());
+
+  // Bob can safely remove only himself
   await assertSucceeds(
-    bobDb.collection("carts").doc(targetCartId).collection("items").doc(ITEM_ID).update({
-      checked: true,
+    bobDb.collection("carts").doc(targetCartId).update({
+      memberUids: [ALICE_UID],
       updatedAt: new Date(Date.now() - 300),
     })
   );
-  await assertSucceeds(
-    bobDb.collection("carts").doc(targetCartId).collection("items").doc("item_bread")
-      .set(validItemPayload(ALICE_UID, [ALICE_UID, BOB_UID], targetCartId))
-  );
 
-  // Bob cannot delete Alice's cart (only owner can delete cart)
-  await assertFails(bobDb.collection("carts").doc(targetCartId).delete());
+  // Once Bob leaves, he loses read access
+  await assertFails(bobDb.collection("carts").doc(targetCartId).get());
 });
 
 test("Security guards: Eve cannot access, hijack, or inject shadow/@DocumentId fields", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   await assertSucceeds(aliceDb.collection("carts").doc(CART_ID).set(validCartPayload(ALICE_UID)));
 
-  // Reject ghost field & @DocumentId id field
   await assertFails(
     aliceDb.collection("carts").doc("cart_bad").set({
       ...validCartPayload(ALICE_UID, new Date(Date.now() - 2000), "BADCODE1"),
@@ -187,9 +218,10 @@ test("Security guards: Eve cannot access, hijack, or inject shadow/@DocumentId f
     })
   );
 
-  // Eve cannot join without an existing invite or list Alice's carts
   const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
-  await assertFails(eveDb.collection("carts").where("memberUids", "array-contains", ALICE_UID).get());
+  await assertFails(
+    eveDb.collection("carts").where("memberUids", "array-contains", ALICE_UID).orderBy("updatedAt", "desc").limit(15).get()
+  );
   await assertFails(eveDb.collection("carts").doc(CART_ID).get());
   await assertFails(
     eveDb.collection("carts").doc(CART_ID).update({

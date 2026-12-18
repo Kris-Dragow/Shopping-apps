@@ -103,6 +103,7 @@ service cloud.firestore {
     }
 
     match /cart_invites/{inviteCode} {
+      // Never allow listing invites; only direct exact-code lookup by signed-in users
       allow list: if false;
       allow get: if isSignedIn() && isValidInviteCode(inviteCode);
 
@@ -129,7 +130,7 @@ service cloud.firestore {
     }
 
     match /carts/{cartId} {
-      // Zero get()/exists() in list rules: rely on denormalized memberUids array
+      // Users can only list/read carts where their UID is explicitly in memberUids
       allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
       allow get: if isSignedIn() && isValidId(cartId) && request.auth.uid in existing().memberUids;
       allow delete: if isSignedIn() && isValidId(cartId) && existing().ownerId == request.auth.uid;
@@ -156,6 +157,7 @@ service cloud.firestore {
                        incoming().inviteCode == existing().inviteCode &&
                        incoming().createdAt == existing().createdAt &&
                        (
+                         // 1. Active member edits cart settings or bumps updatedAt
                          (
                            request.auth.uid in existing().memberUids &&
                            incoming().memberUids == existing().memberUids &&
@@ -163,10 +165,21 @@ service cloud.firestore {
                              'name', 'budgetLimit', 'preferredStore', 'updatedAt'
                            ])
                          ) ||
+                         // 2. Non-owner member safely leaves shared cart (removes only their own UID)
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           request.auth.uid != existing().ownerId &&
+                           !(request.auth.uid in incoming().memberUids) &&
+                           existing().memberUids.hasAll(incoming().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt'])
+                         ) ||
+                         // 3. Signed-in user joins via a verified, matching invite code
                          (
                            !(request.auth.uid in existing().memberUids) &&
                            exists(/databases/$(database)/documents/cart_invites/$(existing().inviteCode)) &&
                            get(/databases/$(database)/documents/cart_invites/$(existing().inviteCode)).data.cartId == cartId &&
+                           get(/databases/$(database)/documents/cart_invites/$(existing().inviteCode)).data.ownerId == existing().ownerId &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
                            incoming().memberUids.hasAll(existing().memberUids) &&
                            request.auth.uid in incoming().memberUids &&
