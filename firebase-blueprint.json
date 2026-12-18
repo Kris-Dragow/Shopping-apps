@@ -1,0 +1,140 @@
+{
+  "entities": {
+    "ShoppingCart": {
+      "title": "ShoppingCart",
+      "description": "User-owned shopping cart with target budget and preferred supermarket.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Cart display name (1 to 60 characters)."
+        },
+        "budgetLimit": {
+          "type": "number",
+          "description": "Target spending budget in MXN."
+        },
+        "preferredStore": {
+          "type": "string",
+          "enum": ["AUTO", "ALSUPER", "WALMART", "CHEDRAUI", "SORIANA"],
+          "description": "Selected comparison strategy or store."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when cart was created (submit FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when cart was last updated (submit FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "name", "budgetLimit", "preferredStore", "createdAt", "updatedAt"]
+    },
+    "CartItem": {
+      "title": "CartItem",
+      "description": "Line item inside a user's shopping cart with prices across Alsuper, Walmart, Chedraui, and Soriana.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Denormalized owner Firebase Auth UID."
+        },
+        "cartId": {
+          "type": "string",
+          "description": "Parent shopping cart document ID."
+        },
+        "productId": {
+          "type": "string",
+          "description": "Catalog or AI-generated product identifier."
+        },
+        "name": {
+          "type": "string",
+          "description": "Product name."
+        },
+        "brand": {
+          "type": "string",
+          "description": "Product brand."
+        },
+        "category": {
+          "type": "string",
+          "description": "Product aisle/category."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Package size or unit (e.g., 1 L, 500 g)."
+        },
+        "quantity": {
+          "type": "integer",
+          "description": "Item quantity (1 to 99)."
+        },
+        "checked": {
+          "type": "boolean",
+          "description": "Whether the user already picked this item in store."
+        },
+        "priceAlsuper": {
+          "type": "number",
+          "description": "Unit price in MXN at Alsuper."
+        },
+        "priceWalmart": {
+          "type": "number",
+          "description": "Unit price in MXN at Walmart."
+        },
+        "priceChedraui": {
+          "type": "number",
+          "description": "Unit price in MXN at Chedraui."
+        },
+        "priceSoriana": {
+          "type": "number",
+          "description": "Unit price in MXN at Soriana."
+        },
+        "promoNote": {
+          "type": "string",
+          "description": "Active deal, price bug, or tip associated with this product."
+        },
+        "cheaperAltName": {
+          "type": "string",
+          "description": "Name of a similar cheaper alternative product if available."
+        },
+        "cheaperAltPrice": {
+          "type": "number",
+          "description": "Unit price in MXN of the cheaper alternative."
+        },
+        "cheaperAltStore": {
+          "type": "string",
+          "description": "Store offering the cheaper alternative."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when item was added (submit FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when item was last updated (submit FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId", "cartId", "productId", "name", "brand", "category", "unit",
+        "quantity", "checked", "priceAlsuper", "priceWalmart", "priceChedraui",
+        "priceSoriana", "promoNote", "cheaperAltName", "cheaperAltPrice",
+        "cheaperAltStore", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/carts/{cartId}": {
+      "schema": { "$ref": "#/entities/ShoppingCart" },
+      "description": "Per-user saved shopping carts."
+    },
+    "/users/{userId}/carts/{cartId}/items/{itemId}": {
+      "schema": { "$ref": "#/entities/CartItem" },
+      "description": "Products inside a specific user shopping cart."
+    }
+  }
+}

@@ -1,0 +1,176 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCart(data, userId) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 60 &&
+             data.budgetLimit is number &&
+             data.budgetLimit >= 0 &&
+             data.budgetLimit <= 1000000 &&
+             data.preferredStore is string &&
+             data.preferredStore.size() >= 4 &&
+             data.preferredStore.size() <= 10 &&
+             data.preferredStore in ['AUTO', 'ALSUPER', 'WALMART', 'CHEDRAUI', 'SORIANA'] &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidCartItem(data, userId, cartId) {
+      return data.userId is string &&
+             data.userId.size() >= 1 &&
+             data.userId.size() <= 128 &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.cartId is string &&
+             data.cartId.size() >= 1 &&
+             data.cartId.size() <= 128 &&
+             data.cartId == cartId &&
+             data.productId is string &&
+             data.productId.size() >= 1 &&
+             data.productId.size() <= 128 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 100 &&
+             data.brand is string &&
+             data.brand.size() <= 60 &&
+             data.category is string &&
+             data.category.size() >= 1 &&
+             data.category.size() <= 40 &&
+             data.unit is string &&
+             data.unit.size() >= 1 &&
+             data.unit.size() <= 30 &&
+             data.quantity is int &&
+             data.quantity >= 1 &&
+             data.quantity <= 99 &&
+             data.checked is bool &&
+             data.priceAlsuper is number &&
+             data.priceAlsuper >= 0 &&
+             data.priceAlsuper <= 100000 &&
+             data.priceWalmart is number &&
+             data.priceWalmart >= 0 &&
+             data.priceWalmart <= 100000 &&
+             data.priceChedraui is number &&
+             data.priceChedraui >= 0 &&
+             data.priceChedraui <= 100000 &&
+             data.priceSoriana is number &&
+             data.priceSoriana >= 0 &&
+             data.priceSoriana <= 100000 &&
+             data.promoNote is string &&
+             data.promoNote.size() <= 160 &&
+             data.cheaperAltName is string &&
+             data.cheaperAltName.size() <= 100 &&
+             data.cheaperAltPrice is number &&
+             data.cheaperAltPrice >= 0 &&
+             data.cheaperAltPrice <= 100000 &&
+             data.cheaperAltStore is string &&
+             data.cheaperAltStore.size() <= 20 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/carts/{cartId} {
+      allow list: if isOwner(userId);
+      allow get, delete: if isOwner(userId) && isValidId(cartId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(cartId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'name', 'budgetLimit', 'preferredStore',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'name', 'budgetLimit', 'preferredStore',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCart(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(cartId) &&
+                       isValidCart(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'name', 'budgetLimit', 'preferredStore', 'updatedAt'
+                       ]);
+
+      match /items/{itemId} {
+        allow list: if isOwner(userId);
+        allow get, delete: if isOwner(userId) && isValidId(cartId) && isValidId(itemId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(cartId) &&
+                         isValidId(itemId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'cartId', 'productId', 'name', 'brand', 'category', 'unit',
+                           'quantity', 'checked', 'priceAlsuper', 'priceWalmart',
+                           'priceChedraui', 'priceSoriana', 'promoNote', 'cheaperAltName',
+                           'cheaperAltPrice', 'cheaperAltStore', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'cartId', 'productId', 'name', 'brand', 'category', 'unit',
+                           'quantity', 'checked', 'priceAlsuper', 'priceWalmart',
+                           'priceChedraui', 'priceSoriana', 'promoNote', 'cheaperAltName',
+                           'cheaperAltPrice', 'cheaperAltStore', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCartItem(incoming(), userId, cartId) &&
+                         (
+                           exists(/databases/$(database)/documents/users/$(userId)/carts/$(cartId)) ||
+                           existsAfter(/databases/$(database)/documents/users/$(userId)/carts/$(cartId))
+                         );
+
+        allow update: if isOwner(userId) &&
+                         isValidId(cartId) &&
+                         isValidId(itemId) &&
+                         isValidCartItem(incoming(), userId, cartId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().cartId == existing().cartId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['checked', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'productId', 'name', 'brand', 'category', 'unit', 'quantity',
+                             'checked', 'priceAlsuper', 'priceWalmart', 'priceChedraui',
+                             'priceSoriana', 'promoNote', 'cheaperAltName', 'cheaperAltPrice',
+                             'cheaperAltStore', 'updatedAt'
+                           ])
+                         );
+      }
+    }
+  }
+}

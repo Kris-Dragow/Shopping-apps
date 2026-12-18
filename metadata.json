@@ -1,0 +1,6 @@
+{
+  "name": "NeoCart",
+  "description": "Comparador futurista de precios de carritos de supermercado (Alsuper, Walmart, Chedraui y Soriana) con alertas de ofertas y bugs de precio, alternativas económicas, asistente IA y lectura por voz.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
